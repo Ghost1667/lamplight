@@ -109,6 +109,12 @@ After deploying, add the new address to the Supabase **Site URL** and **Redirect
 | Signed-in user | read | only their own |
 | Library editor (`is_admin`) | read, add, change, delete | only their own |
 
+## Theory questions (open-ended / essay)
+
+Alongside multiple-choice questions, each topic can hold theory questions with a marking guide instead of fixed options. On a topic page there is now a **Theory questions** button: the learner writes their answer in their own words, then compares it against the suggested answer/marking points and rates themselves (*Confident / Partly covered / Not sure*). Theory answers are not marked exactly — there is no single right answer — so the learner decides how well they covered the key points, and each attempt is saved to their progress.
+
+To enable theory questions, run `supabase/migrations/002_theory_questions.sql` in Supabase after `schema.sql` (it is safe to run again). Library editors can then add theory questions from the **Manage** tab, and learners find the **Theory questions** button on each topic page.
+
 ## Growing it
 
 - **Content.** Map topics to the NERDC scheme of work for each class, and have a teacher check every question.

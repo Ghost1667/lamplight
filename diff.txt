@@ -1,0 +1,239 @@
+﻿diff --git a/js/app.js b/js/app.js
+index fee46e7..618c8fe 100644
+--- a/js/app.js
++++ b/js/app.js
+@@ -42,7 +42,7 @@ const bandOf = c => c.startsWith('Primary') ? 'primary' : c.startsWith('JSS') ?
+ const S = {
+   ready: false, user: null, isAdmin: false, store: 'local',
+   lib: 'loading', subjects: [], topics: [], lessons: {},
+-  learners: {}, learnersLoaded: false, active: null, cards: {}, cardsLoading: false,
++  learners: {}, learnersLoaded: false, active: null, cards: {}, cardsLoading: false, theory: null,
+   view: 'today', param: null, quiz: null, menu: false, reset: new Set(),
+   authMode: 'signin', authMsg: null, recovery: false,
+   manage: { subjectId: null, topicId: null, edit: null, questions: null },
+@@ -92,13 +92,14 @@ function dueList() { const now = Date.now(); return Object.entries(S.cards).filt
+ function nextDueAt() { return Object.values(S.cards).map(c => c.due).filter(d => d > Date.now()).sort((a, b) => a - b)[0]; }
+ 
+ /* --------------------------------------------------------------- routing -- */
+-const VIEWS = ['today','subjects','subject','topic','quiz','progress','manage','account','add-learner'];
++const VIEWS = ['today','subjects','subject','topic','theory','quiz','progress','manage','account','add-learner'];
+ function go(path) { if (location.hash === '#/' + path) route(); else location.hash = '#/' + path; }
+ function route() {
+   if (/(^|[#&])(access_token|error|error_code)=/.test(location.hash)) return;   // a sign-in link, handled in boot()
+   const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+   const [v, p] = h.split('/');
+   if (S.view === 'quiz' && v !== 'quiz') { clearInterval(timerId); S.quiz = null; }
++  if (S.view === 'theory' && v !== 'theory') { S.theory = null; }
+   if (v === 'quiz' && !S.quiz) { go('today'); return; }
+   S.view = VIEWS.includes(v) ? v : 'today';
+   S.param = p || null; S.menu = false;
+@@ -135,7 +136,7 @@ async function ensureLesson(id) {
+ 
+ /* ------------------------------------------------- learners & progress -- */
+ function fromRow(r) { return { id: r.id, name: r.name, cls: r.class, band: r.band, streak: r.streak || 0, lastDay: r.last_day || '', created: Date.parse(r.created_at) || 0 }; }
+-function guestData() { const d = lsGet(GUEST, { learners: {}, cards: {} }); d.learners = d.learners || {}; d.cards = d.cards || {}; return d; }
++function guestData() { const d = lsGet(GUEST, { learners: {}, cards: {}, theory: {} }); d.learners = d.learners || {}; d.cards = d.cards || {}; d.theory = d.theory || {}; return d; }
+ function saveGuest() { if (S.store !== 'local') return; const d = guestData(); d.learners = S.learners; if (S.active) d.cards[S.active] = S.cards; lsSet(GUEST, d); }
+ 
+ let wq = Promise.resolve();
+@@ -188,7 +189,7 @@ async function addLearner(name, cls) {
+   S.learners[data.id] = fromRow(data); return data.id;
+ }
+ async function removeLearner(id) {
+-  if (S.store === 'local') { const d = guestData(); delete d.learners[id]; delete d.cards[id]; lsSet(GUEST, d); delete S.learners[id]; }
++  if (S.store === 'local') { const d = guestData(); delete d.learners[id]; delete d.cards[id]; delete d.theory[id]; lsSet(GUEST, d); delete S.learners[id]; }
+   else { const { error } = await sb.from('learners').delete().eq('id', id); if (error) { toast('That learner couldnΓÇÖt be removed.'); return; } delete S.learners[id]; }
+   if (S.active === id) await setActive(null); else render();
+ }
+@@ -305,6 +306,7 @@ function viewHTML() {
+     case 'subject': return subjectHTML();
+     case 'topic': return topicHTML();
+     case 'quiz': return quizHTML();
++    case 'theory': return theoryHTML();
+     case 'progress': return progressHTML();
+     default: return todayHTML();
+   }
+@@ -408,10 +410,85 @@ function topicHTML() {
+     <div class="lesson">${typeof lesson === 'string' ? (lessonHTML(lesson) || '<p class="muted">No notes for this topic yet. You can still practise its questions.</p>') : lesson === null ? loadingHTML('Loading the lessonΓÇª') : '<p class="muted">The lesson could not be loaded.</p>'}</div>
+   </article>
+   <div class="tip"><b>Tip</b><span>Read once, then close the notes and answer from memory. Recalling it is what makes it stick.</span></div>
+-  <div class="row">${st.n ? `<button class="btn" data-action="start-topic" data-id="${esc(t.id)}">Test yourself ┬╖ ${st.n} question${st.n === 1 ? '' : 's'}</button>` : '<span class="muted">No questions for this topic yet.</span>'}
++  <div class="row">${st.n ? `<button class="btn" data-action="start-topic" data-id="${esc(t.id)}">Test yourself ┬╖ ${st.n} question${st.n === 1 ? '' : 's'}</button>` : '<span class="muted">No questions for this topic yet.</span>'}<button class="btn ghost" data-action="start-theory" data-id="${esc(t.id)}">Theory questions</button>
+   ${st.seen ? `<span class="muted">${st.pct}% strong</span>` : ''}</div>`;
+ }
+ 
++/* ------------------------------------------------------------ theory -- */
++function toTheoryItem(r) {
++  return { id: r.id, q: r.question, guidance: r.guidance || '', marks: r.marks || 10 };
++}
++async function loadTheory(topicId) {
++  const { data, error } = await sb.from('theory_questions').select('*').eq('topic_id', topicId).order('created_at');
++  if (error) { toast('Theory questions could not be loaded.'); return null; }
++  return data || [];
++}
++async function startTheory(kind, id) {
++  const origin = curTab();
++  S.menu = false;
++  S.theory = { loading: true, origin, back: location.hash || '#/today' };
++  go('theory');
++  try {
++    let title = '', items = [];
++    if (kind === 'topic') {
++      const tp = topic(id); title = tp ? tp.title : 'Theory';
++      const rows = await loadTheory(id);
++      items = (rows || []).map(toTheoryItem);
++    }
++    if (S.view !== 'theory') return;          // left while loading
++    if (!items.length) { S.theory = { error: 'There are no theory questions for this topic yet.', origin, back: location.hash || '#/today' }; render(); return; }
++    let answers = {};
++    if (S.store === 'local') answers = guestData().theory[S.active] || {};
++    S.theory = { title, items, i: 0, answers, done: false, origin, back: location.hash || '#/today', revealed: false };
++    render(); window.scrollTo(0, 0);
++  } catch (e) {
++    if (S.view === 'theory') { S.theory = { error: 'Theory questions could not be loaded. Check your connection.', origin, back: location.hash || '#/today' }; render(); }
++  }
++
++function saveTheoryAttempt(qid, answer, rating) {
++  const t = S.theory; if (!t) return;
++  const prev = t.answers[qid] || {};
++  t.answers[qid] = { text: answer, rating: rating || prev.rating || '' };
++  if (S.store === 'local') { const d = guestData(); d.theory = d.theory || {}; d.theory[S.active] = d.theory[S.active] || {}; d.theory[S.active][qid] = t.answers[qid]; lsSet(GUEST, d); return; }
++  const lid = S.active; if (!lid) return;
++  queue(async () => {
++    const { error } = await sb.from('theory_attempts').upsert({ learner_id: lid, theory_question_id: qid, answer, self_rating: rating || 'unsure' }, { onConflict: 'learner_id,theory_question_id' });
++    warnSave(error);
++  });
++}
++function ratingLabel(r) { return { confident: 'Confident', partly: 'Partly covered', unsure: 'Not sure' }[r] || 'Not rated'; }
++function theoryHTML() {
++  const t = S.theory; if (!t) return todayHTML();
++  if (t.loading) return loadingHTML('Getting theory questionsΓÇª');
++  if (t.error) return `<section class="sheet stack"><p class="eyebrow">Theory questions</p><h1>${esc(t.error)}</h1><div class="row"><a class="btn" href="${t.back || '#/today'}">Back</a></div></section>`;
++  if (t.done) return theoryResultsHTML();
++  const it = t.items[t.i]; if (!it) return todayHTML();
++  const n = t.items.length, ans = t.answers[it.id] || { text: '', rating: '' };
++  const revealed = !!t.revealed;
++  const rate = [['confident','Confident'], ['partly','Partly covered'], ['unsure','Not sure']];
++  return `<section class="sheet stack tq-sheet"><div class="section-head"><h1>Theory questions</h1><a class="btn ghost small" data-action="theory-quit">Quit</a></div>
++    <p class="eyebrow">${esc(t.title)} ┬╖ Question ${t.i + 1} of ${n}</p>
++    <div class="field"><label class="hint">Question</label><div class="tq-q">${inline(it.q)}</div></div>
++    <div class="field"><label for="tq-answer">Your answer (in your own words)</label><textarea id="tq-answer" rows="5">${esc(ans.text)}</textarea>
++      <p class="hint">There is no single right answer ΓÇö write what you remember, then compare with the guide.</p>
++    </div>
++    <div class="row"><button class="btn" data-action="theory-save">Save answer</button><button class="btn ghost" data-action="theory-reveal">${revealed ? 'Hide marking guide' : 'Show marking guide'}</button></div>
++    ${(ans.text || revealed) ? `<div class="tq-guide"><p class="eyebrow">Suggested answer / marking points</p>${inline(it.guidance || 'No marking guide added yet.')}</div>
++    <div class="tq-rate"><p class="eyebrow">Rate your answer against the guide</p>${rate.map(([k, label]) => `<button class="btn ghost small tq-rate-btn${ans.rating === k ? ' tq-active' : ''}" data-action="theory-rate" data-r="${k}">${label}</button>`).join('')}</div>` : ''}
++    <div class="row"><button class="btn ghost" data-action="theory-prev" ${t.i === 0 ? 'disabled' : ''}>Previous</button><span class="muted" style="flex:1"></span><button class="btn" data-action="theory-next">${t.i + 1 === n ? 'Finish and review' : 'Next'}</button></div></section>`;
++
++function theoryResultsHTML() {
++  const t = S.theory;
++  const conf = Object.values(t.answers).filter(a => a.rating === 'confident').length;
++  const partly = Object.values(t.answers).filter(a => a.rating === 'partly').length;
++  const unsure = Object.values(t.answers).filter(a => a.rating === 'unsure').length;
++  const n = t.items.length;
++  return `<section class="sheet stack tq-results"><h1>Review your theory answers</h1><p class="eyebrow">${esc(t.title)} ┬╖ ${n} question${n === 1 ? '' : 's'}</p>
++    <div class="row"><span class="big" style="color:var(--good)">${conf}</span><span class="muted">confident</span><span class="big" style="color:var(--biro)">${partly}</span><span class="muted">partly covered</span><span class="big" style="color:var(--pen)">${unsure}</span><span class="muted">not sure</span></div>
++    <div class="tq-list">${t.items.map(it => { const a = t.answers[it.id] || {}; return `<div class="qline tq-item"><div>${inline(it.q)}</div><div class="tq-a">${esc(a.text) || '<span class="muted">Not answered.</span>'}</div>${it.guidance ? `<div class="tq-g"><b>Marking guide:</b> ${inline(it.guidance)}</div>` : ''}<div class="tq-r">Your rating: <span class="pen">${ratingLabel(a.rating)}</span></div></div>`; }).join('')}</div>
++    <div class="row"><button class="btn ghost" data-action="theory-restart">Practise again</button><span class="muted" style="flex:1"></span><a class="btn" href="${t.back || '#/today'}">Back</a></div></section>`;
++
++
+ /* ----------------------------------------------------------------- quiz -- */
+ function toItem(r) {
+   return { id: r.id, q: r.question, explain: r.explanation || '', topicId: r.topic_id, subjectId: topic(r.topic_id)?.subject_id || '',
+@@ -617,7 +694,7 @@ function manageHTML() {
+       <div class="row"><button class="btn small" type="submit">${editing ? 'Save changes' : 'Add topic'}</button>${editing ? '<button class="btn ghost small" type="button" data-action="m-cancel">Cancel</button>' : ''}</div>
+     </form></section>` : ''}
+ 
+-  ${M.topicId ? questionsPanel() : ''}`;
++  ${M.topicId ? questionsPanel() + theoryPanel() : ''}`;
+ }
+ // The "Class" choices: each specific class, plus "All classes" for each level the subject is taught in.
+ function forOptions(bands, editing) {
+@@ -657,8 +734,29 @@ async function loadManageQuestions() {
+ }
+ function failMsg(e) { return e && (e.code === '42501' || /row-level security|permission/i.test(e.message || '')) ? 'Only library editors can make that change.' : 'That didnΓÇÖt save. Check your connection and try again.'; }
+ async function afterQuestionChange() { await Promise.all([loadManageQuestions(), loadLibrary(true)]); }
++async function afterTheoryChange() { await Promise.all([loadManageTheory(), loadLibrary(true)]); }
++async function loadManageTheory() {
++  const M = S.manage, tid = M.topicId; M.theory = null; render();
++  const { data, error } = await sb.from('theory_questions').select('*').eq('topic_id', tid).order('created_at');
++  if (M.topicId !== tid) return;
++  M.theory = error ? [] : data; if (error) toast('Theory questions could not be loaded.');
++  render();
++}
++function theoryPanel() {
++  const M = S.manage, t = topic(M.topicId);
++  const list = M.theory == null ? loadingHTML('Loading theory questionsΓÇª') : M.theory.length
++    ? `<div class="qlist">${M.theory.map(q => `<div class="qline"><span>${inline(q.question)}</span><br><small class="muted">${q.guidance ? inline(q.guidance).slice(0, 120) + (inline(q.guidance).length > 120 ? 'ΓÇª' : '') : 'No marking guide yet'}</small> ┬╖ ${q.marks || 10} marks</span><button class="btn danger small" data-action="del-tq" data-id="${esc(q.id)}">Delete</button></div>`).join('')}</div>`
++    : '<p class="muted">No theory questions yet.</p>';
++  return `<section class="panel stack" id="tq-panel"><div class="section-head"><h2>Theory questions ┬╖ ${esc(t.title)}</h2></div>${list}
++    <form data-form="theory" class="stack" autocomplete="off">
++      <h3 style="font-size:1.05rem">Add a theory question</h3>
++      <div class="field"><label for="m-tq-q">Question</label><textarea id="m-tq-q" rows="2" required style="min-height:60px"></textarea></div>
++      <div class="field"><label for="m-tq-guidance">Suggested answer / marking points</label><textarea id="m-tq-guidance" rows="3" style="min-height:70px"></textarea><p class="hint">Shown to learners after they write their own answer, so they can check themselves.</p></div>
++      <div class="fields2"><div class="field"><label for="m-tq-marks">Marks</label><input type="number" id="m-tq-marks" min="1" max="100" value="10"></div></div>
++      <div><button class="btn small" type="submit">Add theory question</button></div>
++    </form></section>`;
++
+ 
+-/* ---------------------------------------------------------------- events -- */
+ const A = {
+   menu: () => { S.menu = !S.menu; renderHeader(); },
+   switch: b => { S.menu = false; setActive(b.dataset.id); go('today'); },
+@@ -694,7 +792,7 @@ const A = {
+   },
+   'm-edit': async b => { const id = b.dataset.id; await ensureLesson(id); S.manage.edit = id; S.reset = new Set(['mt-title','mt-summary','mt-lesson','mt-for']); render(); document.getElementById('mt-title')?.scrollIntoView({ block: 'center' }); },
+   'm-cancel': () => { S.manage.edit = null; S.reset = new Set(['mt-title','mt-summary','mt-lesson','mt-for']); render(); },
+-  'm-questions': async b => { S.manage.topicId = b.dataset.id; await loadManageQuestions(); document.getElementById('q-panel')?.scrollIntoView({ block: 'start' }); },
++  'm-questions': async b => { S.manage.topicId = b.dataset.id; await loadManageQuestions(); await loadManageTheory(); document.getElementById('q-panel')?.scrollIntoView({ block: 'start' }); },
+   'del-subject': async b => {
+     const s = subj(b.dataset.id); if (!s) return;
+     const ts = S.topics.filter(t => t.subject_id === s.id), nq = ts.reduce((a, t) => a + (t.qCount || 0), 0);
+@@ -727,7 +825,7 @@ const A = {
+     if (error) { toast(failMsg(error)); b.disabled = false; return; }
+     const M = S.manage;
+     if (M.edit === t.id) { M.edit = null; S.reset = new Set(['mt-title','mt-summary','mt-lesson','mt-for']); }
+-    if (M.topicId === t.id) { M.topicId = null; M.questions = null; }
++    if (M.topicId === t.id) { M.topicId = null; M.questions = null; M.theory = null; }
+     delete S.lessons[t.id];
+     await loadLibrary(true); toast(`Deleted \u201c${t.title}\u201d`);
+   },
+@@ -738,6 +836,21 @@ const A = {
+     if (error) { toast(failMsg(error)); b.disabled = false; return; }
+     toast('Question deleted'); afterQuestionChange();
+   },
++  'del-tq': async b => {
++    if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to delete'; setTimeout(() => { if (b.isConnected) { b.dataset.armed = ''; b.textContent = 'Delete'; } }, 3500); return; }
++    b.disabled = true;
++    const { error } = await sb.from('theory_questions').delete().eq('id', b.dataset.id);
++    if (error) { toast(failMsg(error)); b.disabled = false; return; }
++    toast('Theory question deleted'); afterTheoryChange();
++  },
++  'start-theory': b => startTheory('topic', b.dataset.id),
++  'theory-save': b => { const t = S.theory; if (!t) return; const el = document.getElementById('tq-answer'); const qid = t.items[t.i].id; saveTheoryAttempt(qid, el ? el.value.trim() : '', ''); render(); },
++  'theory-rate': b => { const t = S.theory; if (!t) return; const el = document.getElementById('tq-answer'); const qid = t.items[t.i].id; saveTheoryAttempt(qid, el ? el.value.trim() : '', b.dataset.r); render(); },
++  'theory-next': b => { const t = S.theory; if (!t) return; const el = document.getElementById('tq-answer'); const qid = t.items[t.i].id; saveTheoryAttempt(qid, el ? el.value.trim() : '', ''); if (t.i >= t.items.length - 1) { t.done = true; render(); return; } t.i++; render(); },
++  'theory-prev': b => { const t = S.theory; if (!t || t.i <= 0) return; t.i--; render(); },
++  'theory-reveal': b => { const t = S.theory; if (!t) return; t.revealed = !t.revealed; render(); },
++  'theory-quit': b => { const t = S.theory; location.hash = (t && t.back) || '#/today'; },
++  'theory-restart': b => { const t = S.theory; if (!t) return; t.done = false; t.i = 0; t.answers = {}; t.revealed = false; render(); },
+ };
+ document.addEventListener('click', e => {
+   const b = e.target.closest('[data-action]');
+@@ -814,6 +927,16 @@ const F = {
+     S.reset = new Set(['mq-q','mq-o0','mq-o1','mq-o2','mq-o3','mq-exp']);
+     await afterQuestionChange(); toast('Question added'); $('#mq-q')?.focus();
+   },
++  theory: async () => {
++    const t = topic(S.manage.topicId); if (!t) return;
++    const question = $('#m-tq-q').value.trim(), guidance = $('#m-tq-guidance').value.trim();
++    const marks = +$('#m-tq-marks').value || 10;
++    if (!question) return;
++    const { error } = await sb.from('theory_questions').insert({ topic_id: t.id, question, guidance, marks });
++    if (error) { toast(failMsg(error)); return; }
++    $('#m-tq-q').value = ''; $('#m-tq-guidance').value = ''; $('#m-tq-marks').value = '10';
++    await afterTheoryChange(); toast('Theory question added'); $('#m-tq-q')?.focus();
++  },
+   bulk: async () => {
+     const t = topic(S.manage.topicId); if (!t) return;
+     const lines = $('#mq-bulk').value.split('\n').map(l => l.trim()).filter(Boolean);

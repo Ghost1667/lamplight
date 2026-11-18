@@ -1,0 +1,1 @@
+const fs=require('fs');const s=fs.readFileSync('js/app.js','utf8');try{require('vm').compileFunction(s,[],{parseOnly:true});console.log('SYNTAX OK');}catch(e){console.log('ERR:',e.message.split('\n')[0]);}
