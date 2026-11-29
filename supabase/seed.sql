@@ -8,7 +8,8 @@ insert into public.subjects (id, name, hue, bands, sort) values
   ($x$maths$x$, $x$Mathematics$x$, 222, array[$x$primary$x$, $x$jss$x$, $x$sss$x$]::text[], 1),
   ($x$english$x$, $x$English Language$x$, 150, array[$x$primary$x$, $x$jss$x$, $x$sss$x$]::text[], 2),
   ($x$basic-science$x$, $x$Basic Science$x$, 26, array[$x$primary$x$, $x$jss$x$]::text[], 3),
-  ($x$biology$x$, $x$Biology$x$, 186, array[$x$sss$x$]::text[], 4)
+  ($x$biology$x$, $x$Biology$x$, 186, array[$x$sss$x$]::text[], 4),
+  ($x$computer-science$x$, $x$Computer Science$x$, 272, array[$x$tertiary$x$]::text[], 5)
 on conflict (id) do update set name = excluded.name, hue = excluded.hue, bands = excluded.bands, sort = excluded.sort;
 
 insert into public.topics (id, subject_id, band, title, summary, lesson, sort) values
@@ -300,5 +301,18 @@ insert into public.questions (id, topic_id, question, options, answer, explanati
   ('82da9d33-e196-59fa-8b20-b753491e685e', $x$biology-sss-the-cell$x$, $x$In a plant cell, photosynthesis takes place in the$x$, array[$x$chloroplast$x$, $x$nucleus$x$, $x$mitochondrion$x$, $x$cell membrane$x$]::text[], 0, $x$Chloroplasts contain chlorophyll, which traps light for photosynthesis.$x$)
 on conflict (id) do update set topic_id = excluded.topic_id, question = excluded.question,
   options = excluded.options, answer = excluded.answer, explanation = excluded.explanation;
+
+insert into public.topics (id, subject_id, band, title, summary, lesson, sort, class) values
+  ($x$cs-tertiary-intro-prog$x$, $x$computer-science$x$, $x$tertiary$x$, $x$Introduction to Programming$x$, $x$Basics of programming: variables, control flow, functions and debugging.$x$,
+  $x$Programming is writing instructions a computer can follow. In this topic we cover variables (named storage for data), control flow (if/else and loops), functions (reusable blocks of code), and debugging (finding and fixing errors).$x$, 1, null)
+on conflict (id) do update set subject_id = excluded.subject_id, band = excluded.band, title = excluded.title,
+  summary = excluded.summary, lesson = excluded.lesson, sort = excluded.sort, class = excluded.class;
+
+insert into public.flash_cards (id, topic_id, front, back, sort) values
+  (gen_random_uuid(), $x$cs-tertiary-intro-prog$x$, $x$What is a variable in programming?$x$, $x$A named container that stores a value which can be retrieved or changed later.$x$, 1),
+  (gen_random_uuid(), $x$cs-tertiary-intro-prog$x$, $x$What does a loop do?$x$, $x$It repeats a block of code multiple times, either a set number of times or while a condition is true.$x$, 2),
+  (gen_random_uuid(), $x$cs-tertiary-intro-prog$x$, $x$What is a function?$x$, $x$a named, reusable block of code that performs a specific task and can be called with inputs.$x$, 3),
+  (gen_random_uuid(), $x$cs-tertiary-intro-prog$x$, $x$What is debugging?$x$, $x$The process of finding and fixing errors (bugs) in a program.$x$, 4)
+on conflict (id) do nothing;
 
 commit;

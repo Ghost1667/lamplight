@@ -31,13 +31,18 @@
   const main = $('#main');
   const DAY = 86400000;
   const INTERVAL_DAYS = [0, 1, 2, 4, 8, 16];          // days before a card in box N comes back
-  const BANDS = { primary: 'Primary', jss: 'Junior Secondary', sss: 'Senior Secondary' };
+  const BANDS = { primary: 'Primary', jss: 'Junior Secondary', sss: 'Senior Secondary', tertiary: 'University' };
   const CLASSES = ['Primary 1', 'Primary 2', 'Primary 3', 'Primary 4', 'Primary 5', 'Primary 6', 'JSS 1', 'JSS 2', 'JSS 3', 'SS 1', 'SS 2', 'SS 3'];
+  // Tertiary level uses departments instead of classes.
+  const DEPARTMENTS = ['Computer Science', 'Mass Communication', 'Accounting', 'Business Administration', 'Economics', 'Political Science', 'Microbiology', 'Biochemistry', 'Physics', 'Mathematics', 'English', 'Law', 'Medicine', 'Engineering', 'Education'];
   const HUES = [['Blue', 222], ['Green', 150], ['Orange', 26], ['Purple', 272], ['Teal', 186], ['Red', 352], ['Gold', 44]];
   const LETTERS = 'ABCD';
   const GUEST = 'lamplight.guest', ACTIVE = 'lamplight.active';
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  const bandOf = c => c.startsWith('Primary') ? 'primary' : c.startsWith('JSS') ? 'jss' : 'sss';
+  // Map a class/department name to its level. Departments (anything else) count as tertiary.
+  const bandOf = c => c ? (c.startsWith('Primary') ? 'primary' : c.startsWith('JSS') ? 'jss' : c.startsWith('SS') ? 'sss' : 'tertiary') : null;
+  const subjLabel = b => b === 'tertiary' ? 'Course' : 'Subject';
+  const clsLabel = b => b === 'tertiary' ? 'Department' : 'Class';
 
   const S = {
     ready: false, user: null, isAdmin: false, store: 'local',
@@ -45,7 +50,8 @@
     learners: {}, learnersLoaded: false, active: null, cards: {}, cardsLoading: false, theory: null,
     view: 'today', param: null, quiz: null, menu: false, reset: new Set(),
     authMode: 'signin', authMsg: null, recovery: false,
-    manage: { subjectId: null, topicId: null, edit: null, questions: null },
+    manage: { subjectId: null, topicId: null, edit: null, questions: null, fcEdit: null },
+    flashCards: [], flash: null,
   };
 
   /* -------------------------------------------------------------- helpers -- */
@@ -77,7 +83,7 @@
   const audience = t => t.class || ('All ' + (BANDS[t.band] || t.band));
   const topic = id => S.topics.find(t => t.id === id);
   const subjectsFor = b => S.subjects.filter(s => !b || (s.bands || []).includes(b));
-  const CLASSES_IN = b => CLASSES.filter(c => bandOf(c) === b);
+  const CLASSES_IN = b => b === 'tertiary' ? DEPARTMENTS : CLASSES.filter(c => bandOf(c) === b);
   // A topic with no class is for every class in its level; otherwise only that class sees it.
   const topicsFor = (sid, b, cls) => S.topics.filter(t => t.subject_id === sid && (!b || t.band === b) && (!cls || !t.class || t.class === cls))
     .sort((x, y) => (x.sort ?? 99) - (y.sort ?? 99) || String(x.title).localeCompare(y.title));
@@ -88,11 +94,14 @@
     return { seen: cs.length, n, pct, status: !cs.length ? 'new' : pct >= 70 ? 'strong' : 'learning' };
   }
   function subjectPct(sid) { const ts = myTopics(sid); if (!ts.length) return 0; return Math.round(ts.reduce((a, t) => a + topicStats(t).pct, 0) / ts.length); }
+  // Flash card helpers (library content, shared by everyone).
+  const fcForTopic = tid => S.flashCards.filter(fc => fc.topic_id === tid);
+  const fcForSubject = sid => { const tids = myTopics(sid).map(t => t.id); return S.flashCards.filter(fc => tids.includes(fc.topic_id)); };
   function dueList() { const now = Date.now(); return Object.entries(S.cards).filter(([, c]) => c.due <= now).sort((a, b) => a[1].due - b[1].due); }
   function nextDueAt() { return Object.values(S.cards).map(c => c.due).filter(d => d > Date.now()).sort((a, b) => a - b)[0]; }
 
   /* --------------------------------------------------------------- routing -- */
-  const VIEWS = ['today', 'subjects', 'subject', 'topic', 'theory', 'quiz', 'progress', 'manage', 'account', 'add-learner'];
+  const VIEWS = ['today', 'subjects', 'subject', 'topic', 'theory', 'quiz', 'progress', 'flashcards', 'manage', 'account', 'add-learner'];
   function go(path) { if (location.hash === '#/' + path) route(); else location.hash = '#/' + path; }
   function route() {
     if (/(^|[#&])(access_token|error|error_code)=/.test(location.hash)) return;   // a sign-in link, handled in boot()
@@ -121,6 +130,9 @@
     if (s.error || t.error) { if (!quiet) { S.lib = 'error'; render(); } return; }
     S.subjects = s.data;
     S.topics = t.data.map(x => ({ ...x, qCount: x.questions?.[0]?.count || 0 }));
+    // Flash cards (new table; safe if the migration hasn't been run yet).
+    const f = await sb.from('flash_cards').select('*').order('sort');
+    S.flashCards = f.error ? [] : f.data;
     S.lib = 'ready'; render();
   }
   async function ensureLesson(id) {
@@ -256,7 +268,7 @@
   }
 
   /* ---------------------------------------------------------------- render -- */
-  function curTab() { if (['subject', 'topic'].includes(S.view)) return 'subjects'; if (S.view === 'quiz') return S.quiz?.origin || 'today'; return S.view; }
+  function curTab() { if (['subject', 'topic', 'flashcards'].includes(S.view)) return 'subjects'; if (S.view === 'quiz') return S.quiz?.origin || 'today'; return S.view; }
   function render() {
     const keep = {};
     main.querySelectorAll('input[id],textarea[id],select[id]').forEach(el => { if (!S.reset.has(el.id) && el.type !== 'password') keep[el.id] = el.type === 'checkbox' ? el.checked : el.value; });
@@ -308,6 +320,7 @@
       case 'quiz': return quizHTML();
       case 'theory': return theoryHTML();
       case 'progress': return progressHTML();
+      case 'flashcards': return flashcardsHTML();
       default: return todayHTML();
     }
   }
@@ -394,7 +407,8 @@
     const ts = myTopics(s.id);
     return `<div class="crumbs"><a class="link" href="#/subjects">Subjects</a><span>/</span><span>${esc(s.name)}</span></div>
   <div class="section-head subj" style="--h:${s.hue ?? 222}"><div class="row"><span class="swatch">${esc(initials(s.name))}</span><h1>${esc(s.name)}</h1></div>
-  ${ts.some(t => t.qCount) ? `<button class="btn" data-action="start-drill" data-id="${esc(s.id)}">Timed drill · 10 min</button>` : ''}</div>
+  ${ts.some(t => t.qCount) ? `<button class="btn" data-action="start-drill" data-id="${esc(s.id)}">Timed drill · 10 min</button>` : ''}
+  ${fcForSubject(s.id).length ? `<button class="btn" data-action="start-flashcards" data-id="${esc(s.id)}" data-scope="subject">Flash cards · ${fcForSubject(s.id).length}</button>` : ''}</div>
   ${ts.length ? `<div class="topics">${ts.map(t => {
       const st = topicStats(t); return `<a class="trow" href="#/topic/${encodeURIComponent(t.id)}">
     <span class="t"><b>${esc(t.title)}</b><small class="muted">${esc(t.summary || '')}</small></span>
@@ -414,8 +428,34 @@
     <div class="lesson">${typeof lesson === 'string' ? (lessonHTML(lesson) || '<p class="muted">No notes for this topic yet. You can still practise its questions.</p>') : lesson === null ? loadingHTML('Loading the lesson…') : '<p class="muted">The lesson could not be loaded.</p>'}</div>
   </article>
   <div class="tip"><b>Tip</b><span>Read once, then close the notes and answer from memory. Recalling it is what makes it stick.</span></div>
-  <div class="row">${st.n ? `<button class="btn" data-action="start-topic" data-id="${esc(t.id)}">Test yourself · ${st.n} question${st.n === 1 ? '' : 's'}</button>` : '<span class="muted">No questions for this topic yet.</span>'}<button class="btn ghost" data-action="start-theory" data-id="${esc(t.id)}">Theory questions</button>
+  <div class="row">${st.n ? `<button class="btn" data-action="start-topic" data-id="${esc(t.id)}">Test yourself · ${st.n} question${st.n === 1 ? '' : 's'}</button>` : '<span class="muted">No questions for this topic yet.</span>'}<button class="btn ghost" data-action="start-theory" data-id="${esc(t.id)}">Theory questions</button>${fcForTopic(t.id).length ? `<button class="btn ghost" data-action="start-flashcards" data-id="${esc(t.id)}" data-scope="topic">Flash cards</button>` : ''}
   ${st.seen ? `<span class="muted">${st.pct}% strong</span>` : ''}</div>`;
+  }
+
+  /* ------------------------------------------------------------ flash cards -- */
+  function startFlashcards(id, scope) {
+    S.menu = false; S.param = id; S.flash = null; go('flashcards/' + id);
+  }
+  function flashcardsHTML() {
+    const id = S.param;
+    const t = id ? topic(id) : null;
+    const s = t ? subj(t.subject_id) : (id ? subj(id) : null);
+    let cards = [], title = '', scope = '', back = '#/subjects';
+    if (t) { title = t.title; scope = 'topic'; cards = fcForTopic(t.id); back = '#/subject/' + encodeURIComponent(t.subject_id); }
+    else if (s) { title = 'Flash cards · ' + esc(s.name); scope = 'subject'; const tids = myTopics(s.id).map(x => x.id); cards = S.flashCards.filter(fc => tids.includes(fc.topic_id)); back = '#/subject/' + encodeURIComponent(s.id); }
+    if (!cards.length) {
+      return `<section class="sheet stack"><p class="eyebrow">Flash cards</p><h1>${esc(title || 'Flash cards')}</h1><p class="muted">No flash cards for ${esc((s || { name: 'this course' }).name)} yet. Add them in the Manage panel.</p><div class="row"><a class="btn" href="${back}">Back</a></div></section>`;
+    }
+    if (!S.flash || S.flash.scope !== scope || S.flash.id !== id) {
+      S.flash = { scope, id, cards: shuffle([...cards]), i: 0, flipped: false };
+    }
+    const f = S.flash, c = f.cards[f.i], n = f.cards.length;
+    return `<section class="sheet stack"><div class="section-head"><p class="eyebrow">Flash cards</p><h1>${esc(title)}</h1><a class="btn ghost small" href="${back}">Back</a></div>
+  <div class="row muted" style="justify-content:space-between"><span>Card ${f.i + 1} of ${n}</span><span class="muted">${scope === 'subject' ? (s ? s.name : '') : (t ? (t.class || BANDS[t.band] || '') : '')}</span></div>
+  <div class="flash-card" role="button" tabindex="0" aria-label="Tap or press Enter to flip the card" data-flipped="${f.flipped ? 1 : 0}"><div class="flash-front">${inline(c.front)}</div><div class="flash-back">${inline(c.back)}</div></div>
+  <div class="row" style="margin-top:10px"><button class="btn" data-action="flash-flip">${f.flipped ? 'Show front' : 'Show answer'}</button></div>
+  <div class="row" style="gap:8px"><button class="btn ghost" data-action="flash-prev" ${f.i === 0 ? 'disabled' : ''}>Previous</button><button class="btn ghost" data-action="flash-next" ${f.i >= n - 1 ? 'disabled' : ''}>Next</button><button class="btn ghost small" data-action="flash-shuffle">Shuffle</button></div>
+  <div class="row" style="margin-top:10px"><a class="btn" href="${back}">Back to ${scope === 'subject' ? (s ? s.name : 'courses') : 'topic'}</a></div></section>`;
   }
 
   /* ------------------------------------------------------------ theory -- */
@@ -702,7 +742,7 @@
   ${S.subjects.length ? `<section class="panel stack"><div class="section-head"><h2>Topics &amp; lessons</h2>
       <div class="field" style="min-width:200px"><label for="m-subject" class="hint">Subject</label><select id="m-subject" data-change="m-subject">${S.subjects.map(s => `<option value="${esc(s.id)}"${s.id === M.subjectId ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div></div>
     <div class="topics">${ts.map(t => `<div class="qline"><span><b>${esc(t.title)}</b> <small class="muted">· ${esc(audience(t))} · ${t.qCount || 0} question${t.qCount === 1 ? '' : 's'}</small></span>
-      <span class="row"><button class="btn ghost small" data-action="m-questions" data-id="${esc(t.id)}">Questions</button><button class="btn ghost small" data-action="m-edit" data-id="${esc(t.id)}">Edit</button><button class="btn danger small" data-action="del-topic" data-id="${esc(t.id)}">Delete</button></span></div>`).join('') || '<p class="muted">No topics in this subject yet.</p>'}</div>
+      <span class="row"><button class="btn ghost small" data-action="m-questions" data-id="${esc(t.id)}">Questions</button><button class="btn ghost small" data-action="m-flashcards" data-id="${esc(t.id)}">Flash cards</button><button class="btn ghost small" data-action="m-edit" data-id="${esc(t.id)}">Edit</button><button class="btn danger small" data-action="del-topic" data-id="${esc(t.id)}">Delete</button></span></div>`).join('') || '<p class="muted">No topics in this subject yet.</p>'}</div>
     <form data-form="topic" class="stack" autocomplete="off">
       <h3 style="font-size:1.05rem">${editing ? `Edit “${esc(editing.title)}”` : 'New topic'}</h3>
       <div class="fields2"><div class="field"><label for="mt-title">Title</label><input type="text" id="mt-title" required maxlength="80" value="${editing ? esc(editing.title) : ''}"></div>
@@ -712,14 +752,20 @@
       <div class="row"><button class="btn small" type="submit">${editing ? 'Save changes' : 'Add topic'}</button>${editing ? '<button class="btn ghost small" type="button" data-action="m-cancel">Cancel</button>' : ''}</div>
     </form></section>` : ''}
 
-  ${M.topicId ? questionsPanel() + theoryPanel() : ''}`;
+  ${M.topicId ? questionsPanel() + theoryPanel() + flashCardsPanel() : ''}`;
       }
       // The "Class" choices: each specific class, plus "All classes" for each level the subject is taught in.
       function forOptions(bands, editing) {
         const cur = editing ? (editing.class || editing.band) : null;
-        return (editing ? '' : '<option value="" selected disabled>Choose a class</option>') + Object.entries(BANDS).filter(([k]) => (bands?.length ? bands : Object.keys(BANDS)).includes(k)).map(([k, v]) =>
-          `<optgroup label="${v}">${CLASSES_IN(k).map(c => `<option value="${esc(c)}"${cur === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}
-     <option value="${k}"${cur === k ? ' selected' : ''}>All ${v} classes</option></optgroup>`).join('');
+        const choose = editing ? '' : `<option value="" selected disabled>Choose a ${clsLabel((bands?.includes('tertiary')) ? 'tertiary' : 'primary')}</option>`;
+        return choose + Object.entries(BANDS).filter(([k]) => (bands?.length ? bands : Object.keys(BANDS)).includes(k)).map(([k, v]) => {
+          if (k === 'tertiary') {
+            const depts = DEPARTMENTS.map(c => `<option value="${esc(c)}"${cur === c ? ' selected' : ''}>${esc(c)}</option>`).join('');
+            return `<optgroup label="${v}">${depts}<option value="${k}"${cur === k ? ' selected' : ''}>All ${clsLabel(k)}s</option></optgroup>`;
+          }
+          const classes = CLASSES_IN(k).map(c => `<option value="${esc(c)}"${cur === c ? ' selected' : ''}>${esc(c)}</option>`).join('');
+          return `<optgroup label="${v}">${classes}<option value="${k}"${cur === k ? ' selected' : ''}>All ${v} ${clsLabel(k).toLowerCase()}s</option></optgroup>`;
+        }).join('');
       }
       function questionsPanel() {
         const M = S.manage, t = topic(M.topicId);
@@ -774,6 +820,28 @@
       <div><button class="btn small" type="submit">Add theory question</button></div>
     </form></section>`;
       }
+      function flashCardsPanel() {
+        const M = S.manage, t = topic(M.topicId);
+        const list = M.flashCards == null ? loadingHTML('Loading flash cards…') : M.flashCards.length
+          ? `<div class="qlist">${M.flashCards.map(fc => `<div class="qline"><span>${inline(fc.front)}<br><small class="muted">Answer: ${inline(fc.back)}</small></span><button class="btn ghost small" data-action="edit-fc" data-id="${esc(fc.id)}">Edit</button><button class="btn danger small" data-action="del-fc" data-id="${esc(fc.id)}">Delete</button></div>`).join('')}</div>`
+          : '<p class="muted">No flash cards yet.</p>';
+        const editing = M.fcEdit ? M.flashCards?.find(fc => fc.id === M.fcEdit) : null;
+        return `<section class="panel stack" id="fc-panel"><div class="section-head"><h2>Flash cards · ${esc(t.title)}</h2></div>${list}
+    <form data-form="flashcard" class="stack" autocomplete="off">
+      <h3 style="font-size:1.05rem">${editing ? `Edit “${esc(editing.front)}”` : 'Add a flash card'}</h3>
+      <div class="field"><label for="mfc-front">Front (prompt)</label><textarea id="mfc-front" rows="2" required style="min-height:50px">${editing ? esc(editing.front) : ''}</textarea></div>
+      <div class="field"><label for="mfc-back">Back (answer)</label><textarea id="mfc-back" rows="3" required style="min-height:60px">${editing ? esc(editing.back) : ''}</textarea></div>
+      <div class="row"><button class="btn small" type="submit">${editing ? 'Save card' : 'Add card'}</button>${editing ? '<button class="btn ghost small" type="button" data-action="fc-cancel">Cancel</button>' : ''}</div>
+    </form></section>`;
+      }
+      async function loadManageFlashCards() {
+        const M = S.manage, tid = M.topicId; M.flashCards = null; render();
+        const { data, error } = await sb.from('flash_cards').select('*').eq('topic_id', tid).order('sort');
+        if (M.topicId !== tid) return;
+        M.flashCards = error ? [] : data; if (error) toast('Flash cards could not be loaded.');
+        render();
+      }
+      async function afterFlashCardChange() { await Promise.all([loadManageFlashCards(), loadLibrary(true)]); }
 
         const A = {
           menu: () => { S.menu = !S.menu; renderHeader(); },
@@ -796,6 +864,10 @@
           },
           next: () => { const q = S.quiz; if (q.mode === 'practice') { q.i++; q.revealed = false; if (q.i >= q.items.length) q.done = true; } else q.i = Math.min(q.items.length - 1, q.i + 1); render(); window.scrollTo(0, 0); },
           prev: () => { const q = S.quiz; q.i = Math.max(0, q.i - 1); render(); },
+          'flash-flip': () => { const f = S.flash; if (f) { f.flipped = !f.flipped; render(); } },
+          'flash-prev': () => { const f = S.flash; if (f && f.i > 0) { f.i--; f.flipped = false; render(); } },
+          'flash-next': () => { const f = S.flash; if (f && f.i < f.cards.length - 1) { f.i++; f.flipped = false; render(); } },
+          'flash-shuffle': () => { const f = S.flash; if (f) { f.cards = shuffle([...f.cards]); f.i = 0; f.flipped = false; render(); } },
           jump: b => { S.quiz.i = +b.dataset.i; render(); },
           'submit-drill': b => {
             const q = S.quiz, blank = q.items.filter((_, i) => q.picks[i] == null).length;
@@ -813,6 +885,7 @@
           'm-edit': async b => { const id = b.dataset.id; await ensureLesson(id); S.manage.edit = id; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson', 'mt-for']); render(); document.getElementById('mt-title')?.scrollIntoView({ block: 'center' }); },
           'm-cancel': () => { S.manage.edit = null; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson', 'mt-for']); render(); },
           'm-questions': async b => { S.manage.topicId = b.dataset.id; await loadManageQuestions(); await loadManageTheory(); document.getElementById('q-panel')?.scrollIntoView({ block: 'start' }); },
+          'm-flashcards': async b => { S.manage.topicId = b.dataset.id; await loadManageFlashCards(); document.getElementById('fc-panel')?.scrollIntoView({ block: 'start' }); },
           'del-subject': async b => {
             const s = subj(b.dataset.id); if (!s) return;
             const ts = S.topics.filter(t => t.subject_id === s.id), nq = ts.reduce((a, t) => a + (t.qCount || 0), 0);
@@ -863,7 +936,17 @@
             if (error) { toast(failMsg(error)); b.disabled = false; return; }
             toast('Theory question deleted'); afterTheoryChange();
           },
+          'del-fc': async b => {
+            if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Tap again to delete'; setTimeout(() => { if (b.isConnected) { b.dataset.armed = ''; b.textContent = 'Delete'; } }, 3500); return; }
+            b.disabled = true;
+            const { error } = await sb.from('flash_cards').delete().eq('id', b.dataset.id);
+            if (error) { toast(failMsg(error)); b.disabled = false; return; }
+            toast('Flash card deleted'); await afterFlashCardChange();
+          },
+          'edit-fc': b => { const id = b.dataset.id; const fc = S.manage.flashCards?.find(f => f.id === id); if (!fc) return; S.manage.fcEdit = id; S.reset = new Set(['mfc-front', 'mfc-back']); render(); document.getElementById('mfc-front')?.scrollIntoView({ block: 'center' }); },
+          'fc-cancel': () => { S.manage.fcEdit = null; render(); },
           'start-theory': b => startTheory('topic', b.dataset.id),
+          'start-flashcards': b => startFlashcards(b.dataset.id, b.dataset.scope || 'topic'),
           'theory-save': b => { const t = S.theory; if (!t) return; const el = document.getElementById('tq-answer'); const qid = t.items[t.i].id; saveTheoryAttempt(qid, el ? el.value.trim() : '', ''); render(); },
           'theory-rate': b => { const t = S.theory; if (!t) return; const el = document.getElementById('tq-answer'); const qid = t.items[t.i].id; saveTheoryAttempt(qid, el ? el.value.trim() : '', b.dataset.r); render(); },
           'theory-next': b => { const t = S.theory; if (!t) return; const el = document.getElementById('tq-answer'); const qid = t.items[t.i].id; saveTheoryAttempt(qid, el ? el.value.trim() : '', ''); if (t.i >= t.items.length - 1) { t.done = true; render(); return; } t.i++; render(); },
@@ -880,6 +963,13 @@
         });
         document.addEventListener('keydown', e => {
           if (e.key === 'Escape' && S.menu) { S.menu = false; renderHeader(); }
+          if (S.view === 'flashcards') {
+            const f = S.flash;
+            if (f && /^(Enter| )$/.test(e.key) && e.target.tagName !== 'BUTTON') { e.preventDefault(); A['flash-flip'](); }
+            else if (f && e.key === 'ArrowRight' && e.target.tagName !== 'BUTTON') { e.preventDefault(); A['flash-next'](); }
+            else if (f && e.key === 'ArrowLeft' && e.target.tagName !== 'BUTTON') { e.preventDefault(); A['flash-prev'](); }
+            return;
+          }
           const q = S.quiz;
           if (S.view !== 'quiz' || !q || q.done || q.loading || q.error || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
           const i = 'abcd'.indexOf(e.key.toLowerCase());
@@ -928,11 +1018,19 @@
           topic: async () => {
             const M = S.manage, sid = M.subjectId, title = $('#mt-title').value.trim(); if (!title || !sid) return;
             const ex = M.edit ? topic(M.edit) : null, pick = $('#mt-for').value;
-            const cls = CLASSES.includes(pick) ? pick : null, b = cls ? bandOf(cls) : pick;
+            const s = subj(sid); const tertiary = !!(s && (s.bands || []).includes('tertiary'));
+            let cls, b;
+            if (tertiary) {
+              b = 'tertiary';
+              cls = (pick === 'tertiary' || !pick) ? null : pick;   // department name, or null = all departments
+            } else {
+              cls = CLASSES.includes(pick) ? pick : null;
+              b = cls ? bandOf(cls) : pick;
+            }
             let id = ex ? ex.id : `${sid}-${slug(cls || b)}-${slug(title)}`;
             if (!ex && topic(id)) id += '-' + Date.now().toString(36).slice(-3);
             const lesson = $('#mt-lesson').value;
-            const row = { id, subject_id: sid, band: b, ...(S.needsClassUpdate ? {} : { class: cls }), title, summary: $('#mt-summary').value.trim(), lesson, sort: ex?.sort ?? (topicsFor(sid, b).length + 1) };
+            const row = { id, subject_id: sid, band: b, class: cls, title, summary: $('#mt-summary').value.trim(), lesson, sort: ex?.sort ?? (topicsFor(sid, b).length + 1) };
             const { error } = await sb.from('topics').upsert(row);
             if (error) { toast(failMsg(error)); return; }
             S.lessons[id] = lesson; M.edit = null; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson']);
@@ -956,6 +1054,17 @@
             if (error) { toast(failMsg(error)); return; }
             $('#m-tq-q').value = ''; $('#m-tq-guidance').value = ''; $('#m-tq-marks').value = '10';
             await afterTheoryChange(); toast('Theory question added'); $('#m-tq-q')?.focus();
+          },
+          flashcard: async () => {
+            const M = S.manage, t = topic(M.topicId); if (!t) return;
+            const front = $('#mfc-front').value.trim(), back = $('#mfc-back').value.trim();
+            if (!front || !back) return;
+            const ex = M.fcEdit ? M.flashCards?.find(fc => fc.id === M.fcEdit) : null;
+            const row = { topic_id: t.id, front, back, sort: ex?.sort ?? (M.flashCards?.length || 0) + 1, ...(ex ? { id: ex.id } : {}) };
+            const { error } = await sb.from('flash_cards').upsert(row);
+            if (error) { toast(failMsg(error)); return; }
+            M.fcEdit = null; S.reset = new Set(['mfc-front', 'mfc-back']);
+            await afterFlashCardChange(); toast(ex ? 'Card saved' : 'Flash card added'); $('#mfc-front')?.focus();
           },
           bulk: async () => {
             const t = topic(S.manage.topicId); if (!t) return;

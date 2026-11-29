@@ -52,13 +52,13 @@ create table if not exists public.subjects (
   hue    int  not null default 222,                         -- colour of the subject chip (0-360)
   bands  text[] not null default '{jss}',                   -- levels it is taught in
   sort   int  not null default 99,
-  constraint subjects_bands_valid check (bands <@ array['primary','jss','sss']::text[])
+  constraint subjects_bands_valid check (bands <@ array['primary','jss','sss','tertiary']::text[])
 );
 
 create table if not exists public.topics (
   id          text primary key,                             -- e.g. 'maths-jss-percentages'
   subject_id  text not null references public.subjects (id) on delete cascade,
-  band        text not null check (band in ('primary','jss','sss')),
+  band        text not null check (band in ('primary','jss','sss','tertiary')),
   title       text not null,
   summary     text not null default '',
   lesson      text not null default '',                     -- plain text: '## ' headings, '- ' bullets, **bold**, ==highlight==
@@ -76,6 +76,7 @@ alter table public.topics add constraint topics_class_valid check (
   or (band = 'primary' and class in ('Primary 1','Primary 2','Primary 3','Primary 4','Primary 5','Primary 6'))
   or (band = 'jss'     and class in ('JSS 1','JSS 2','JSS 3'))
   or (band = 'sss'     and class in ('SS 1','SS 2','SS 3'))
+  or (band = 'tertiary')            -- department, any text; null = all departments
 );
 
 create index if not exists topics_class_idx on public.topics (subject_id, band, class);
@@ -90,6 +91,19 @@ create table if not exists public.questions (
   created_at   timestamptz not null default now()
 );
 create index if not exists questions_topic_idx on public.questions (topic_id);
+
+-------------------------------------------------------------------------------
+-- 2b. Flash cards (library content; everyone can read, only admins can change)
+-------------------------------------------------------------------------------
+create table if not exists public.flash_cards (
+  id          uuid primary key default gen_random_uuid(),
+  topic_id    text not null references public.topics (id) on delete cascade,
+  front       text not null,
+  back        text not null,
+  sort        int  not null default 99,
+  created_at  timestamptz not null default now()
+);
+create index if not exists flash_cards_topic_idx on public.flash_cards (topic_id);
 
 -------------------------------------------------------------------------------
 -- 3. Learners and their progress (private to the account that owns them)
@@ -129,6 +143,7 @@ alter table public.topics    enable row level security;
 alter table public.questions enable row level security;
 alter table public.learners  enable row level security;
 alter table public.cards     enable row level security;
+alter table public.flash_cards enable row level security;
 
 -- Profiles: you can read your own. Nobody can make themselves admin from the website.
 drop policy if exists "read own profile" on public.profiles;
@@ -151,6 +166,12 @@ create policy "admins edit" on public.topics    for all to authenticated using (
 drop policy if exists "admins edit" on public.questions;
 create policy "admins edit" on public.questions for all to authenticated using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists "library readable" on public.flash_cards;
+create policy "library readable" on public.flash_cards for select to anon, authenticated using (true);
+drop policy if exists "admins edit flash cards" on public.flash_cards;
+create policy "admins edit flash cards" on public.flash_cards
+  for all to authenticated using (public.is_admin()) with check (public.is_admin());
+
 -- Learners: each account sees and changes only its own.
 drop policy if exists "own learners" on public.learners;
 create policy "own learners" on public.learners
@@ -167,8 +188,8 @@ create policy "own cards" on public.cards
 
 -- Table privileges for the website's two roles (RLS above still decides which rows).
 grant usage on schema public to anon, authenticated;
-grant select on public.subjects, public.topics, public.questions to anon, authenticated;
-grant insert, update, delete on public.subjects, public.topics, public.questions to authenticated;
+grant select on public.subjects, public.topics, public.questions, public.flash_cards to anon, authenticated;
+grant insert, update, delete on public.subjects, public.topics, public.questions, public.flash_cards to authenticated;
 grant select on public.profiles to authenticated;
 grant select, insert, update, delete on public.learners, public.cards to authenticated;
 grant execute on function public.is_admin() to anon, authenticated;

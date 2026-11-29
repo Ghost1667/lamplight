@@ -38,7 +38,7 @@
 html{-webkit-text-size-adjust:100%}
 body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);font:400 1rem/1.6 var(--f-body);-webkit-font-smoothing:antialiased}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--paper)}
-.wrap{max-width:1200px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1440px;margin:auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 h1,h2,h3{font-family:var(--f-display);text-wrap:balance;margin:0;letter-spacing:-.015em}
 h1{font-size:clamp(1.7rem,4.2vw,2.35rem);font-weight:800;line-height:1.1}
 h2{font-size:1.3rem;font-weight:800;line-height:1.2}
@@ -69,7 +69,7 @@ mark{background:linear-gradient(transparent 52%,var(--mark) 52%);color:inherit;p
 .menu button{display:flex;width:100%;gap:10px;align-items:center;appearance:none;border:0;background:none;padding:8px;border-radius:8px;cursor:pointer;text-align:left}
 .menu button:hover{background:var(--biro-soft)}
 .menu .note{font-size:.78rem;color:var(--muted);padding:8px;border-top:1px solid var(--rule);margin-top:6px}
-@media (max-width:1200px){
+@media (max-width:1440px){
   .top-in{flex-wrap:wrap;row-gap:6px}
   #tabs{order:3;flex-basis:100%;margin-inline:-6px}
   .brand{flex:1}
@@ -101,7 +101,7 @@ main{flex:1;width:100%;padding-block:28px 72px}
 .due{display:grid;grid-template-columns:auto 1fr;gap:6px 22px;align-items:center}
 .due .big{font:800 clamp(3rem,10vw,4.6rem)/.9 var(--f-display);color:var(--biro);font-variant-numeric:tabular-nums}
 .due .txt{display:grid;gap:10px;min-width:0}
-@media (max-width:1200px){.due{grid-template-columns:1fr}}
+@media (max-width:1440px){.due{grid-template-columns:1fr}}
 .streak{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .streak .pen{font-size:1.5rem;line-height:1}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
@@ -270,3 +270,15 @@ a.link:hover{text-decoration:underline}
 .tq-a{background:var(--biro-soft);border-radius:6px;padding:8px 12px;white-space:pre-wrap;font-size:.95rem}
 .tq-r{color:var(--muted);font-size:.9rem}
 textarea#tq-answer{width:100%;min-height:140px}
+
+/* flash cards */
+.flash-card{position:relative;width:100%;height:150px;perspective:900px;border:1px solid var(--rule);border-radius:10px;background:var(--sheet);cursor:pointer;text-align:center;transition:box-shadow .2s}
+.flash-card:focus-visible{outline:3px solid var(--biro);outline-offset:2px;border-radius:8px}
+.flash-card:active{box-shadow:0 0 0 4px rgba(35,64,201,.12)}
+.flash-front,.flash-back{position:absolute;inset:0;display:grid;place-items:center;padding:18px 14px;backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:10px;transition:transform .5s ease;font-size:1.05rem;line-height:1.45;box-shadow:0 1px 0 rgba(21,33,58,.04)}
+.flash-front{background:var(--paper);color:var(--ink);transform:rotateY(0)}
+.flash-back{background:var(--biro);color:var(--on-biro);transform:rotateY(180deg)}
+.flash-card[data-flipped="1"] .flash-front{transform:rotateY(-180deg)}
+.flash-card[data-flipped="1"] .flash-back{transform:rotateY(0deg)}
+.flash-back small{display:block;margin-top:8px;opacity:.9;font-size:.85rem}
+@media (max-width:560px){.flash-card{height:130px}}
