@@ -344,7 +344,7 @@
     <p class="muted">Add a first name and class. Each child gets their own progress, so brothers and sisters can share one phone.</p>
     <form data-form="learner" class="stack" autocomplete="off">
       <div class="field"><label for="ob-name">First name</label><input type="text" id="ob-name" required maxlength="30" placeholder="e.g. Chidera"></div>
-      <div class="field"><label for="ob-class">Class</label><select id="ob-class">${CLASSES.map(c => `<option${c === 'JSS 1' ? ' selected' : ''}>${c}</option>`).join('')}</select></div>
+      <div class="field"><label for="ob-class">Class</label><select id="ob-class">${['primary','jss','sss','tertiary'].map(b => `<optgroup label="${BANDS[b]}">${CLASSES_IN(b).map(c => `<option${c === 'JSS 1' ? ' selected' : ''}>${esc(c)}</option>`).join('')}</optgroup>`).join('')}</select></div>
       <div class="row"><button class="btn" type="submit">Start studying</button>${!first ? '<a class="btn ghost" href="#/today">Cancel</a>' : ''}</div>
       ${first && !S.user ? '<p class="hint">Already have an account? <a class="link" href="#/account">Sign in</a> to load your learners.</p>' : ''}
     </form>
