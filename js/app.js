@@ -832,6 +832,12 @@
       <div class="field"><label for="mfc-front">Front (prompt)</label><textarea id="mfc-front" rows="2" required style="min-height:50px">${editing ? esc(editing.front) : ''}</textarea></div>
       <div class="field"><label for="mfc-back">Back (answer)</label><textarea id="mfc-back" rows="3" required style="min-height:60px">${editing ? esc(editing.back) : ''}</textarea></div>
       <div class="row"><button class="btn small" type="submit">${editing ? 'Save card' : 'Add card'}</button>${editing ? '<button class="btn ghost small" type="button" data-action="fc-cancel">Cancel</button>' : ''}</div>
+    </form>
+    <form data-form="fcbulk" class="stack" autocomplete="off">
+      <h3 style="font-size:1.05rem">Paste many at once</h3>
+      <p class="hint">One flash card per line: <code>Front | Back</code>. Front is the question/prompt, Back is the answer.</p>
+      <textarea id="mfc-bulk" rows="8" placeholder="What is the capital of France? | Paris&#10;Chemical symbol for gold? | Au"></textarea>
+      <div><button class="btn small" type="submit">Import flash cards</button></div>
     </form></section>`;
       }
       async function loadManageFlashCards() {
@@ -1066,21 +1072,53 @@
             M.fcEdit = null; S.reset = new Set(['mfc-front', 'mfc-back']);
             await afterFlashCardChange(); toast(ex ? 'Card saved' : 'Flash card added'); $('#mfc-front')?.focus();
           },
+          // Paste many QUESTIONS: Question | A | B | C | D | correct letter | explanation
           bulk: async () => {
             const t = topic(S.manage.topicId); if (!t) return;
-            const lines = $('#mq-bulk').value.split('\n').map(l => l.trim()).filter(Boolean);
+            const lines = ($('#mq-bulk').value || '').split('\n').map(l => l.trim()).filter(Boolean);
             const rows = [], bad = [];
             lines.forEach((l, n) => {
-              const p = l.split('|').map(x => x.trim()), a = LETTERS.indexOf((p[5] || '').toUpperCase());
-              if (p.length < 6 || a < 0 || p.slice(0, 5).some(x => !x)) bad.push(n + 1);
-              else rows.push({ topic_id: t.id, question: p[0], options: p.slice(1, 5), answer: a, explanation: p.slice(6).join(' | ') });
+              const p = l.split('|').map(x => x.trim());
+              const letter = (p[5] || '').toUpperCase(), ans = LETTERS.indexOf(letter);
+              if (p.length < 6 || !p[0] || p.slice(1, 5).some(o => !o) || letter.length !== 1 || ans < 0) { bad.push(n + 1); return; }
+              rows.push({ topic_id: t.id, question: p[0], options: p.slice(1, 5), answer: ans, explanation: p.slice(6).join(' | ') });
             });
-            if (!rows.length) { toast(bad.length ? `No questions imported. Check line${bad.length > 1 ? 's' : ''} ${bad.join(', ')}.` : 'Paste at least one question.'); return; }
-            const { error } = await sb.from('questions').insert(rows);
-            if (error) { toast(failMsg(error)); return; }
+            if (!rows.length) { toast(bad.length ? 'No valid lines. Check line' + (bad.length > 1 ? 's ' : ' ') + bad.slice(0, 10).join(', ') + '.' : 'Paste at least one question.'); return; }
+            for (let i = 0; i < rows.length; i += 200) {
+              const { error } = await sb.from('questions').insert(rows.slice(i, i + 200));
+              if (error) { toast(failMsg(error)); return; }
+            }
             if (!bad.length) S.reset = new Set(['mq-bulk']);
             await afterQuestionChange();
-            toast(`Imported ${rows.length} question${rows.length === 1 ? '' : 's'}${bad.length ? `. Skipped line${bad.length > 1 ? 's' : ''} ${bad.join(', ')}` : ''}`);
+            toast('Imported ' + rows.length + ' question' + (rows.length === 1 ? '' : 's') + (bad.length ? '. Skipped line' + (bad.length > 1 ? 's ' : ' ') + bad.slice(0, 10).join(', ') : ''));
+          },
+          // Paste many FLASH CARDS: Front | Back   (one per line; a tab also works, e.g. pasted from Excel)
+          fcbulk: async () => {
+            const M = S.manage, t = topic(M.topicId); if (!t) return;
+            const lines = ($('#mfc-bulk').value || '').split('\n').map(l => l.trim()).filter(Boolean);
+            const have = new Set((M.flashCards || []).map(c => c.front.toLowerCase() + '\u0001' + c.back.toLowerCase()));
+            let sort = Math.max(0, ...(M.flashCards || []).map(c => c.sort || 0));
+            const rows = [], bad = []; let dupes = 0;
+            lines.forEach((l, n) => {
+              const i = l.indexOf('|') >= 0 ? l.indexOf('|') : l.indexOf('\t');
+              if (i < 0) { bad.push(n + 1); return; }
+              const front = l.slice(0, i).trim(), back = l.slice(i + 1).trim();
+              if (!front || !back) { bad.push(n + 1); return; }
+              const k = front.toLowerCase() + '\u0001' + back.toLowerCase();
+              if (have.has(k)) { dupes++; return; }
+              have.add(k); rows.push({ topic_id: t.id, front, back, sort: ++sort });
+            });
+            if (!rows.length) { toast(bad.length ? 'No valid lines. Use  Front | Back  (check line' + (bad.length > 1 ? 's ' : ' ') + bad.slice(0, 10).join(', ') + ').' : dupes ? 'Those cards already exist.' : 'Paste at least one flash card.'); return; }
+            const btn = document.querySelector('form[data-form="fcbulk"] button[type="submit"]'); if (btn) btn.disabled = true;
+            try {
+              for (let i = 0; i < rows.length; i += 200) {
+                const { error } = await sb.from('flash_cards').insert(rows.slice(i, i + 200));
+                if (error) { toast(failMsg(error)); return; }
+              }
+            } finally { if (btn) btn.disabled = false; }
+            if (!bad.length) S.reset = new Set(['mfc-bulk']);
+            await afterFlashCardChange();
+            toast('Imported ' + rows.length + ' flash card' + (rows.length === 1 ? '' : 's') + (dupes ? ', ' + dupes + ' duplicate' + (dupes === 1 ? '' : 's') + ' skipped' : '') + (bad.length ? '. Skipped line' + (bad.length > 1 ? 's ' : ' ') + bad.slice(0, 10).join(', ') : ''));
           },
         };
         document.addEventListener('submit', e => {
