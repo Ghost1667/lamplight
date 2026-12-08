@@ -59,7 +59,7 @@
     learners: {}, learnersLoaded: false, active: null, cards: {}, cardsLoading: false, theory: null,
     view: 'today', param: null, quiz: null, menu: false, reset: new Set(),
     authMode: 'signin', authMsg: null, recovery: false,
-    manage: { subjectId: null, topicId: null, edit: null, questions: null, fcEdit: null, pg: {} },
+    manage: { subjectId: null, topicId: null, edit: null, questions: null, pg: {} },
     flash: null, plan: 'free',
   };
 
@@ -818,16 +818,8 @@
         return `<section class="panel stack" id="q-panel"><div class="section-head"><h2>Questions · ${esc(t.title)}</h2><span class="muted">${BANDS[t.band]}</span></div>
     ${listToolsHTML('questions')}
     ${list}
-    <form data-form="question" class="stack" autocomplete="off">
-      <h3 style="font-size:1.05rem">Add a question</h3>
-      <div class="field"><label for="mq-q">Question</label><textarea id="mq-q" rows="2" required style="min-height:60px"></textarea></div>
-      <div class="fields2">${[0, 1, 2, 3].map(i => `<div class="field"><label for="mq-o${i}">Option ${LETTERS[i]}</label><input type="text" id="mq-o${i}" required></div>`).join('')}</div>
-      <div class="fields2"><div class="field"><label for="mq-ans">Correct option</label><select id="mq-ans">${[0, 1, 2, 3].map(i => `<option value="${i}">${LETTERS[i]}</option>`).join('')}</select></div></div>
-      <div class="field"><label for="mq-exp">Explanation (shown after answering)</label><textarea id="mq-exp" rows="2" style="min-height:60px"></textarea></div>
-      <div><button class="btn small" type="submit">Add question</button></div>
-    </form>
     <form data-form="bulk" class="stack" autocomplete="off">
-      <h3 style="font-size:1.05rem">Paste many at once</h3>
+      <h3 style="font-size:1.05rem">Add by pasting</h3>
       <p class="hint">One question per line: <code>Question | A | B | C | D | correct letter | explanation</code>. Avoid “all of the above”, since options are shuffled.</p>
       <textarea id="mq-bulk" rows="6" placeholder="What is 7 × 8? | 54 | 56 | 63 | 48 | B | 7 × 8 = 56"></textarea>
       <div><button class="btn small" type="submit">Import questions</button></div>
@@ -864,7 +856,7 @@
       }
       async function openManageTopic(id) {
         const M = S.manage;
-        if (M.topicId !== id) { M.topicId = id; M.pg = {}; M.questions = M.theory = M.flashCards = null; M.fcEdit = null; }
+        if (M.topicId !== id) { M.topicId = id; M.pg = {}; M.questions = M.theory = M.flashCards = null; }
         await Promise.all(['questions', 'theory', 'flash'].map(loadManageList));
       }
       async function fetchAllFlashPairs(tid) {
@@ -885,15 +877,8 @@
           ? `<div class="qlist">${M.theory.map(q => `<div class="qline"><span>${inline(q.question)}</span><br><small class="muted">${q.guidance ? inline(q.guidance).slice(0, 120) + (inline(q.guidance).length > 120 ? '…' : '') : 'No marking guide yet'}</small> · ${q.marks || 10} marks</span><button class="btn danger small" data-action="del-tq" data-id="${esc(q.id)}">Delete</button></div>`).join('')}</div>`
           : '<p class="muted">No theory questions yet.</p>';
         return `<section class="panel stack" id="tq-panel"><div class="section-head"><h2>Theory questions · ${esc(t.title)}</h2></div>${listToolsHTML('theory')}${list}
-    <form data-form="theory" class="stack" autocomplete="off">
-      <h3 style="font-size:1.05rem">Add a theory question</h3>
-      <div class="field"><label for="m-tq-q">Question</label><textarea id="m-tq-q" rows="2" required style="min-height:60px"></textarea></div>
-      <div class="field"><label for="m-tq-guidance">Suggested answer / marking points</label><textarea id="m-tq-guidance" rows="3" style="min-height:70px"></textarea><p class="hint">Shown to learners after they write their own answer, so they can check themselves.</p></div>
-      <div class="fields2"><div class="field"><label for="m-tq-marks">Marks</label><input type="number" id="m-tq-marks" min="1" max="100" value="10"></div></div>
-      <div><button class="btn small" type="submit">Add theory question</button></div>
-    </form>
     <form data-form="tqbulk" class="stack" autocomplete="off">
-      <h3 style="font-size:1.05rem">Paste many at once</h3>
+      <h3 style="font-size:1.05rem">Add by pasting</h3>
       <p class="hint">One theory question per line: <code>Question | Marking guide | marks</code>. The marks are optional (default 10). Use only the <code>|</code> character to separate the parts.</p>
       <textarea id="m-tq-bulk" rows="8" placeholder="Explain two causes of the First World War. | Alliances; militarism; assassination of Franz Ferdinand | 10&#10;Define osmosis. | Movement of water across a semi-permeable membrane from low to high solute concentration | 5"></textarea>
       <div><button class="btn small" type="submit">Import theory questions</button></div>
@@ -902,18 +887,11 @@
       function flashCardsPanel() {
         const M = S.manage, t = topic(M.topicId);
         const list = M.flashCards == null ? loadingHTML('Loading flash cards…') : M.flashCards.length
-          ? `<div class="qlist">${M.flashCards.map(fc => `<div class="qline"><span>${inline(fc.front)}<br><small class="muted">Answer: ${inline(fc.back)}</small></span><button class="btn ghost small" data-action="edit-fc" data-id="${esc(fc.id)}">Edit</button><button class="btn danger small" data-action="del-fc" data-id="${esc(fc.id)}">Delete</button></div>`).join('')}</div>`
+          ? `<div class="qlist">${M.flashCards.map(fc => `<div class="qline"><span>${inline(fc.front)}<br><small class="muted">Answer: ${inline(fc.back)}</small></span><button class="btn danger small" data-action="del-fc" data-id="${esc(fc.id)}">Delete</button></div>`).join('')}</div>`
           : '<p class="muted">No flash cards yet.</p>';
-        const editing = M.fcEdit ? M.flashCards?.find(fc => fc.id === M.fcEdit) : null;
         return `<section class="panel stack" id="fc-panel"><div class="section-head"><h2>Flash cards · ${esc(t.title)}</h2></div>${listToolsHTML('flash')}${list}
-    <form data-form="flashcard" class="stack" autocomplete="off">
-      <h3 style="font-size:1.05rem">${editing ? `Edit “${esc(editing.front)}”` : 'Add a flash card'}</h3>
-      <div class="field"><label for="mfc-front">Front (prompt)</label><textarea id="mfc-front" rows="2" required style="min-height:50px">${editing ? esc(editing.front) : ''}</textarea></div>
-      <div class="field"><label for="mfc-back">Back (answer)</label><textarea id="mfc-back" rows="3" required style="min-height:60px">${editing ? esc(editing.back) : ''}</textarea></div>
-      <div class="row"><button class="btn small" type="submit">${editing ? 'Save card' : 'Add card'}</button>${editing ? '<button class="btn ghost small" type="button" data-action="fc-cancel">Cancel</button>' : ''}</div>
-    </form>
     <form data-form="fcbulk" class="stack" autocomplete="off">
-      <h3 style="font-size:1.05rem">Paste many at once</h3>
+      <h3 style="font-size:1.05rem">Add by pasting</h3>
       <p class="hint">One flash card per line: <code>Front | Back</code>. Front is the question/prompt, Back is the answer.</p>
       <textarea id="mfc-bulk" rows="8" placeholder="What is the capital of France? | Paris&#10;Chemical symbol for gold? | Au"></textarea>
       <div><button class="btn small" type="submit">Import flash cards</button></div>
@@ -1023,8 +1001,6 @@
             if (error) { toast(failMsg(error)); b.disabled = false; return; }
             toast('Flash card deleted'); await afterFlashCardChange();
           },
-          'edit-fc': b => { const id = b.dataset.id; const fc = S.manage.flashCards?.find(f => f.id === id); if (!fc) return; S.manage.fcEdit = id; S.reset = new Set(['mfc-front', 'mfc-back']); render(); document.getElementById('mfc-front')?.scrollIntoView({ block: 'center' }); },
-          'fc-cancel': () => { S.manage.fcEdit = null; render(); },
           'start-theory': b => startTheory('topic', b.dataset.id),
           'start-flashcards': b => startFlashcards(b.dataset.id, b.dataset.scope || 'topic'),
           'theory-save': b => { const t = S.theory; if (!t) return; const el = document.getElementById('tq-answer'); const qid = t.items[t.i].id; saveTheoryAttempt(qid, el ? el.value.trim() : '', ''); render(); },
@@ -1120,25 +1096,6 @@
             S.lessons[id] = lesson; M.edit = null; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson', 'mt-level']);
             await loadLibrary(true); toast(ex ? 'Topic saved' : `Added “${title}”`);
           },
-          question: async () => {
-            const t = topic(S.manage.topicId); if (!t) return;
-            const row = { topic_id: t.id, question: $('#mq-q').value.trim(), options: [0, 1, 2, 3].map(i => $('#mq-o' + i).value.trim()), answer: +$('#mq-ans').value, explanation: $('#mq-exp').value.trim() };
-            if (!row.question || row.options.some(o => !o)) return;
-            const { error } = await sb.from('questions').insert(row);
-            if (error) { toast(failMsg(error)); return; }
-            S.reset = new Set(['mq-q', 'mq-o0', 'mq-o1', 'mq-o2', 'mq-o3', 'mq-exp']);
-            await afterQuestionChange(); toast('Question added'); $('#mq-q')?.focus();
-          },
-          theory: async () => {
-            const t = topic(S.manage.topicId); if (!t) return;
-            const question = $('#m-tq-q').value.trim(), guidance = $('#m-tq-guidance').value.trim();
-            const marks = +$('#m-tq-marks').value || 10;
-            if (!question) return;
-            const { error } = await sb.from('theory_questions').insert({ topic_id: t.id, question, guidance, marks });
-            if (error) { toast(failMsg(error)); return; }
-            $('#m-tq-q').value = ''; $('#m-tq-guidance').value = ''; $('#m-tq-marks').value = '10';
-            await afterTheoryChange(); toast('Theory question added'); $('#m-tq-q')?.focus();
-          },
           msearch: f => {
             const k = f.dataset.kind, p = (S.manage.pg = S.manage.pg || {})[k] = S.manage.pg[k] || { page: 0, q: '', total: 0 };
             p.q = (f.querySelector('input')?.value || '').trim(); p.page = 0; loadManageList(k);
@@ -1169,17 +1126,6 @@
             if (!bad.length) $('#m-tq-bulk').value = '';
             await afterTheoryChange();
             toast('Imported ' + rows.length + ' theory question' + (rows.length === 1 ? '' : 's') + (bad.length ? '. Skipped line' + (bad.length > 1 ? 's ' : ' ') + bad.slice(0, 10).join(', ') : ''));
-          },
-          flashcard: async () => {
-            const M = S.manage, t = topic(M.topicId); if (!t) return;
-            const front = $('#mfc-front').value.trim(), back = $('#mfc-back').value.trim();
-            if (!front || !back) return;
-            const ex = M.fcEdit ? M.flashCards?.find(fc => fc.id === M.fcEdit) : null;
-            const row = { topic_id: t.id, front, back, sort: ex?.sort ?? ((M.pg?.flash?.total || 0) + 1), ...(ex ? { id: ex.id } : {}) };
-            const { error } = await sb.from('flash_cards').upsert(row);
-            if (error) { toast(failMsg(error)); return; }
-            M.fcEdit = null; S.reset = new Set(['mfc-front', 'mfc-back']);
-            await afterFlashCardChange(); toast(ex ? 'Card saved' : 'Flash card added'); $('#mfc-front')?.focus();
           },
           // Paste many QUESTIONS: Question | A | B | C | D | correct letter | explanation
           bulk: async () => {
