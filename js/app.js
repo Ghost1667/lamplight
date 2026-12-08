@@ -37,6 +37,15 @@
   const DEPARTMENTS = ['Computer Science', 'Mass Communication', 'Accounting', 'Business Administration', 'Economics', 'Political Science', 'Microbiology', 'Biochemistry', 'Physics', 'Mathematics', 'English', 'Law', 'Medicine', 'Engineering', 'Education'];
   const HUES = [['Blue', 222], ['Green', 150], ['Orange', 26], ['Purple', 272], ['Teal', 186], ['Red', 352], ['Gold', 44]];
   const LETTERS = 'ABCD';
+  const LEVELS = ['100', '200', '300', '400', '500'];   // university levels
+  const PAGE = 25;            // rows per page in the Manage lists
+  const FC_SESSION = 300;     // most flash cards loaded for one study session
+  const IMPORT_MAX = 5000;    // most lines accepted in one paste
+  // Plans. Nothing is locked yet: set PAYWALL_ON = true when premium launches, then
+  // change FEATURES to decide what needs premium. Real enforcement must also be added
+  // in the database (see public.is_premium() in 004_levels_plans.sql).
+  const PAYWALL_ON = false;
+  const FEATURES = { multiLearner: 'premium', timedDrill: 'premium', unlimitedFlash: 'premium', theoryHistory: 'premium', offline: 'premium' };
   const GUEST = 'lamplight.guest', ACTIVE = 'lamplight.active';
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // Map a class/department name to its level. Departments (anything else) count as tertiary.
@@ -50,8 +59,8 @@
     learners: {}, learnersLoaded: false, active: null, cards: {}, cardsLoading: false, theory: null,
     view: 'today', param: null, quiz: null, menu: false, reset: new Set(),
     authMode: 'signin', authMsg: null, recovery: false,
-    manage: { subjectId: null, topicId: null, edit: null, questions: null, fcEdit: null },
-    flashCards: [], flash: null,
+    manage: { subjectId: null, topicId: null, edit: null, questions: null, fcEdit: null, pg: {} },
+    flash: null, plan: 'free',
   };
 
   /* -------------------------------------------------------------- helpers -- */
@@ -76,16 +85,18 @@
   let toastT; function toast(m) { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3500); }
   function waecGrade(p) { return p >= 75 ? 'A1' : p >= 70 ? 'B2' : p >= 65 ? 'B3' : p >= 60 ? 'C4' : p >= 55 ? 'C5' : p >= 50 ? 'C6' : p >= 45 ? 'D7' : p >= 40 ? 'E8' : 'F9'; }
   function initials(n) { return String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase(); }
+  const isPremium = () => S.isAdmin || S.plan === 'premium';
+  const can = f => !PAYWALL_ON || FEATURES[f] !== 'premium' || isPremium();
   const learner = () => S.learners[S.active];
   const band = () => learner()?.band;
   const subj = id => S.subjects.find(s => s.id === id);
-  const myTopics = sid => topicsFor(sid, band(), learner()?.cls);
-  const audience = t => t.class || ('All ' + (BANDS[t.band] || t.band));
+  const myTopics = sid => topicsFor(sid, band(), learner()?.cls, learner()?.level);
+  const audience = t => (t.class || ('All ' + (BANDS[t.band] || t.band))) + (t.level ? ' \u00b7 ' + t.level + ' level' : '');
   const topic = id => S.topics.find(t => t.id === id);
   const subjectsFor = b => S.subjects.filter(s => !b || (s.bands || []).includes(b));
   const CLASSES_IN = b => b === 'tertiary' ? DEPARTMENTS : CLASSES.filter(c => bandOf(c) === b);
   // A topic with no class is for every class in its level; otherwise only that class sees it.
-  const topicsFor = (sid, b, cls) => S.topics.filter(t => t.subject_id === sid && (!b || t.band === b) && (!cls || !t.class || t.class === cls))
+  const topicsFor = (sid, b, cls, level) => S.topics.filter(t => t.subject_id === sid && (!b || t.band === b) && (!cls || !t.class || t.class === cls) && (!level || !t.level || t.level === level))
     .sort((x, y) => (x.sort ?? 99) - (y.sort ?? 99) || String(x.title).localeCompare(y.title));
   function topicStats(t) {
     const cs = Object.values(S.cards).filter(c => c.topicId === t.id);
@@ -95,8 +106,8 @@
   }
   function subjectPct(sid) { const ts = myTopics(sid); if (!ts.length) return 0; return Math.round(ts.reduce((a, t) => a + topicStats(t).pct, 0) / ts.length); }
   // Flash card helpers (library content, shared by everyone).
-  const fcForTopic = tid => S.flashCards.filter(fc => fc.topic_id === tid);
-  const fcForSubject = sid => { const tids = myTopics(sid).map(t => t.id); return S.flashCards.filter(fc => tids.includes(fc.topic_id)); };
+  // Cards are fetched only when a deck is opened; topics just carry a count (fcCount).
+  const fcCountSubject = sid => myTopics(sid).reduce((a, t) => a + (t.fcCount || 0), 0);
   function dueList() { const now = Date.now(); return Object.entries(S.cards).filter(([, c]) => c.due <= now).sort((a, b) => a[1].due - b[1].due); }
   function nextDueAt() { return Object.values(S.cards).map(c => c.due).filter(d => d > Date.now()).sort((a, b) => a - b)[0]; }
 
@@ -119,20 +130,21 @@
   /* --------------------------------------------------------------- library -- */
   async function loadLibrary(quiet) {
     if (!quiet) { S.lib = 'loading'; render(); }
-    const cols = 'id,subject_id,band,title,summary,sort,questions(count)';
-    let [s, t] = await Promise.all([
-      sb.from('subjects').select('*').order('sort'),
-      sb.from('topics').select(cols + ',class').order('sort'),
-    ]);
-    // If the database hasn't had the Class update yet, keep working without it.
-    S.needsClassUpdate = !!(t.error && /class/i.test(t.error.message || ''));
-    if (S.needsClassUpdate) t = await sb.from('topics').select(cols).order('sort');
+    const base = 'id,subject_id,band,title,summary,sort,questions(count)';
+    // Newer columns/tables may not exist yet; try the fullest query first and fall back.
+    const tries = [',class,level,flash_cards(count)', ',class,flash_cards(count)', ',class,level', ',class', ''];
+    const sP = sb.from('subjects').select('*').order('sort');
+    let t = null, used = '';
+    for (const extra of tries) {
+      t = await sb.from('topics').select(base + extra).order('sort'); used = extra;
+      if (!t.error) break;
+    }
+    const s = await sP;
+    S.needsClassUpdate = !used.includes('class');
+    S.hasLevel = used.includes('level');
     if (s.error || t.error) { if (!quiet) { S.lib = 'error'; render(); } return; }
     S.subjects = s.data;
-    S.topics = t.data.map(x => ({ ...x, qCount: x.questions?.[0]?.count || 0 }));
-    // Flash cards (new table; safe if the migration hasn't been run yet).
-    const f = await sb.from('flash_cards').select('*').order('sort');
-    S.flashCards = f.error ? [] : f.data;
+    S.topics = t.data.map(x => ({ ...x, qCount: x.questions?.[0]?.count || 0, fcCount: x.flash_cards?.[0]?.count || 0 }));
     S.lib = 'ready'; render();
   }
   async function ensureLesson(id) {
@@ -147,7 +159,7 @@
   }
 
   /* ------------------------------------------------- learners & progress -- */
-  function fromRow(r) { return { id: r.id, name: r.name, cls: r.class, band: r.band, streak: r.streak || 0, lastDay: r.last_day || '', created: Date.parse(r.created_at) || 0 }; }
+  function fromRow(r) { return { id: r.id, name: r.name, cls: r.class, band: r.band, level: r.level || null, streak: r.streak || 0, lastDay: r.last_day || '', created: Date.parse(r.created_at) || 0 }; }
   function guestData() { const d = lsGet(GUEST, { learners: {}, cards: {}, theory: {} }); d.learners = d.learners || {}; d.cards = d.cards || {}; d.theory = d.theory || {}; return d; }
   function saveGuest() { if (S.store !== 'local') return; const d = guestData(); d.learners = S.learners; if (S.active) d.cards[S.active] = S.cards; lsSet(GUEST, d); }
 
@@ -189,14 +201,14 @@
     }
     return out;
   }
-  async function addLearner(name, cls) {
+  async function addLearner(name, cls, level) {
     const band = bandOf(cls);
     if (S.store === 'local') {
       const id = 'g-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-      S.learners[id] = { id, name, cls, band, streak: 0, lastDay: '', created: Date.now() };
+      S.learners[id] = { id, name, cls, band, level: level || null, streak: 0, lastDay: '', created: Date.now() };
       saveGuest(); return id;
     }
-    const { data, error } = await sb.from('learners').insert({ name, class: cls, band }).select().single();
+    const { data, error } = await sb.from('learners').insert({ name, class: cls, band, ...(level ? { level } : {}) }).select().single();
     if (error) { toast('That learner couldn’t be added. Try again.'); return null; }
     S.learners[data.id] = fromRow(data); return data.id;
   }
@@ -229,7 +241,7 @@
     let moved = 0;
     for (const l of ls) {
       const { data, error } = await sb.from('learners')
-        .insert({ name: l.name, class: l.cls, band: l.band, streak: l.streak || 0, last_day: l.lastDay || null }).select().single();
+        .insert({ name: l.name, class: l.cls, band: l.band, ...(l.level ? { level: l.level } : {}), streak: l.streak || 0, last_day: l.lastDay || null }).select().single();
       if (error) { toast('Progress on this device couldn’t be moved yet. It is still saved here.'); return; }
       const rows = Object.entries(d.cards[l.id] || {}).filter(([q]) => UUID.test(q)).map(([q, c]) => ({
         learner_id: data.id, question_id: q, box: c.box, due: new Date(c.due).toISOString(),
@@ -256,11 +268,14 @@
     if (uid) {
       S.store = 'cloud';
       try {
-        const { data } = await sb.from('profiles').select('is_admin').eq('id', uid).maybeSingle();
+        let pr = await sb.from('profiles').select('is_admin,plan,premium_until').eq('id', uid).maybeSingle();
+        if (pr.error) pr = await sb.from('profiles').select('is_admin').eq('id', uid).maybeSingle();   // plan columns not added yet
+        const data = pr.data;
         S.isAdmin = !!data?.is_admin;
+        S.plan = data?.plan === 'premium' && (!data.premium_until || Date.parse(data.premium_until) > Date.now()) ? 'premium' : 'free';
         await importGuest();
       } catch (e) { console.error(e); }
-    } else { S.store = 'local'; S.isAdmin = false; }
+    } else { S.store = 'local'; S.isAdmin = false; S.plan = 'free'; }
     try { await loadLearners(); }
     catch (e) { console.error(e); S.learnersLoaded = true; toast('Your learners could not be loaded. Check your connection.'); }
     if (uid && S.view === 'account' && !S.recovery) go('today');
@@ -345,6 +360,7 @@
     <form data-form="learner" class="stack" autocomplete="off">
       <div class="field"><label for="ob-name">First name</label><input type="text" id="ob-name" required maxlength="30" placeholder="e.g. Chidera"></div>
       <div class="field"><label for="ob-class">Class</label><select id="ob-class">${['primary','jss','sss','tertiary'].map(b => `<optgroup label="${BANDS[b]}">${CLASSES_IN(b).map(c => `<option${c === 'JSS 1' ? ' selected' : ''}>${esc(c)}</option>`).join('')}</optgroup>`).join('')}</select></div>
+      <div class="field" id="ob-level-wrap" hidden><label for="ob-level">Level</label><select id="ob-level"><option value="">All levels</option>${LEVELS.map(l => `<option value="${l}">${l} level</option>`).join('')}</select></div>
       <div class="row"><button class="btn" type="submit">Start studying</button>${!first ? '<a class="btn ghost" href="#/today">Cancel</a>' : ''}</div>
       ${first && !S.user ? '<p class="hint">Already have an account? <a class="link" href="#/account">Sign in</a> to load your learners.</p>' : ''}
     </form>
@@ -408,7 +424,7 @@
     return `<div class="crumbs"><a class="link" href="#/subjects">Subjects</a><span>/</span><span>${esc(s.name)}</span></div>
   <div class="section-head subj" style="--h:${s.hue ?? 222}"><div class="row"><span class="swatch">${esc(initials(s.name))}</span><h1>${esc(s.name)}</h1></div>
   ${ts.some(t => t.qCount) ? `<button class="btn" data-action="start-drill" data-id="${esc(s.id)}">Timed drill · 10 min</button>` : ''}
-  ${fcForSubject(s.id).length ? `<button class="btn" data-action="start-flashcards" data-id="${esc(s.id)}" data-scope="subject">Flash cards · ${fcForSubject(s.id).length}</button>` : ''}</div>
+  ${fcCountSubject(s.id) ? `<button class="btn" data-action="start-flashcards" data-id="${esc(s.id)}" data-scope="subject">Flash cards · ${fcCountSubject(s.id)}</button>` : ''}</div>
   ${ts.length ? `<div class="topics">${ts.map(t => {
       const st = topicStats(t); return `<a class="trow" href="#/topic/${encodeURIComponent(t.id)}">
     <span class="t"><b>${esc(t.title)}</b><small class="muted">${esc(t.summary || '')}</small></span>
@@ -428,7 +444,7 @@
     <div class="lesson">${typeof lesson === 'string' ? (lessonHTML(lesson) || '<p class="muted">No notes for this topic yet. You can still practise its questions.</p>') : lesson === null ? loadingHTML('Loading the lesson…') : '<p class="muted">The lesson could not be loaded.</p>'}</div>
   </article>
   <div class="tip"><b>Tip</b><span>Read once, then close the notes and answer from memory. Recalling it is what makes it stick.</span></div>
-  <div class="row">${st.n ? `<button class="btn" data-action="start-topic" data-id="${esc(t.id)}">Test yourself · ${st.n} question${st.n === 1 ? '' : 's'}</button>` : '<span class="muted">No questions for this topic yet.</span>'}<button class="btn ghost" data-action="start-theory" data-id="${esc(t.id)}">Theory questions</button>${fcForTopic(t.id).length ? `<button class="btn ghost" data-action="start-flashcards" data-id="${esc(t.id)}" data-scope="topic">Flash cards</button>` : ''}
+  <div class="row">${st.n ? `<button class="btn" data-action="start-topic" data-id="${esc(t.id)}">Test yourself · ${st.n} question${st.n === 1 ? '' : 's'}</button>` : '<span class="muted">No questions for this topic yet.</span>'}<button class="btn ghost" data-action="start-theory" data-id="${esc(t.id)}">Theory questions</button>${t.fcCount ? `<button class="btn ghost" data-action="start-flashcards" data-id="${esc(t.id)}" data-scope="topic">Flash cards · ${t.fcCount}</button>` : ''}
   ${st.seen ? `<span class="muted">${st.pct}% strong</span>` : ''}</div>`;
   }
 
@@ -436,26 +452,52 @@
   function startFlashcards(id, scope) {
     S.menu = false; S.param = id; S.flash = null; go('flashcards/' + id);
   }
+  // Fetch one study session: all cards of a small topic, or a random window of a big one.
+  async function fetchDeck(f) {
+    try {
+      const tops = f.scope === 'topic' ? [topic(f.id)] : myTopics(f.id).filter(x => x.fcCount);
+      const share = Math.max(5, Math.ceil(FC_SESSION / Math.max(1, tops.length)));
+      const parts = [];
+      for (const tp of tops) {
+        if (!tp) continue;
+        const n = tp.fcCount || 0, take = Math.min(n, f.scope === 'topic' ? FC_SESSION : share);
+        if (!take) continue;
+        const off = n > take ? Math.floor(Math.random() * (n - take + 1)) : 0;
+        const { data, error } = await sb.from('flash_cards').select('id,front,back').eq('topic_id', tp.id).order('sort').order('id').range(off, off + take - 1);
+        if (error) throw error;
+        parts.push(...data);
+      }
+      if (S.flash !== f) return;
+      f.cards = shuffle(parts).slice(0, FC_SESSION);
+      f.partial = f.cards.length < f.total;
+    } catch (e) { if (S.flash === f) f.error = true; }
+    if (S.view === 'flashcards') render();
+  }
   function flashcardsHTML() {
+    if (S.lib !== 'ready') return libraryNotice();
     const id = S.param;
     const t = id ? topic(id) : null;
     const s = t ? subj(t.subject_id) : (id ? subj(id) : null);
-    let cards = [], title = '', scope = '', back = '#/subjects';
-    if (t) { title = t.title; scope = 'topic'; cards = fcForTopic(t.id); back = '#/subject/' + encodeURIComponent(t.subject_id); }
-    else if (s) { title = 'Flash cards · ' + esc(s.name); scope = 'subject'; const tids = myTopics(s.id).map(x => x.id); cards = S.flashCards.filter(fc => tids.includes(fc.topic_id)); back = '#/subject/' + encodeURIComponent(s.id); }
-    if (!cards.length) {
-      return `<section class="sheet stack"><p class="eyebrow">Flash cards</p><h1>${esc(title || 'Flash cards')}</h1><p class="muted">No flash cards for ${esc((s || { name: 'this course' }).name)} yet. Add them in the Manage panel.</p><div class="row"><a class="btn" href="${back}">Back</a></div></section>`;
+    const scope = t ? 'topic' : 'subject';
+    let title = '', back = '#/subjects';
+    if (t) { title = t.title; back = '#/subject/' + encodeURIComponent(t.subject_id); }
+    else if (s) { title = 'Flash cards \u00b7 ' + esc(s.name); back = '#/subject/' + encodeURIComponent(s.id); }
+    const total = t ? (t.fcCount || 0) : (s ? fcCountSubject(s.id) : 0);
+    if (!total) {
+      return `<section class="sheet stack"><p class="eyebrow">Flash cards</p><h1>${esc(title || 'Flash cards')}</h1><p class="muted">No flash cards for ${esc((s || { name: 'this course' }).name)} yet.</p><div class="row"><a class="btn" href="${back}">Back</a></div></section>`;
     }
-    if (!S.flash || S.flash.scope !== scope || S.flash.id !== id) {
-      S.flash = { scope, id, cards: shuffle([...cards]), i: 0, flipped: false };
-    }
-    const f = S.flash, c = f.cards[f.i], n = f.cards.length;
+    if (!S.flash || S.flash.scope !== scope || S.flash.id !== id) { S.flash = { scope, id, cards: null, i: 0, flipped: false, total }; fetchDeck(S.flash); }
+    const f = S.flash;
+    if (f.error) return `<section class="sheet stack"><h1>${esc(title)}</h1><p class="muted">The flash cards could not be loaded. Check your connection.</p><div class="row"><button class="btn" data-action="flash-shuffle">Try again</button><a class="btn ghost" href="${back}">Back</a></div></section>`;
+    if (!f.cards) return `<section class="sheet stack"><h1>${esc(title)}</h1>${loadingHTML('Loading flash cards\u2026')}</section>`;
+    if (!f.cards.length) return `<section class="sheet stack"><h1>${esc(title)}</h1><p class="muted">No flash cards here yet.</p><div class="row"><a class="btn" href="${back}">Back</a></div></section>`;
+    const c = f.cards[f.i], n = f.cards.length;
     return `<section class="sheet stack"><div class="section-head"><p class="eyebrow">Flash cards</p><h1>${esc(title)}</h1><a class="btn ghost small" href="${back}">Back</a></div>
-  <div class="row muted" style="justify-content:space-between"><span>Card ${f.i + 1} of ${n}</span><span class="muted">${scope === 'subject' ? (s ? s.name : '') : (t ? (t.class || BANDS[t.band] || '') : '')}</span></div>
+  <div class="row muted" style="justify-content:space-between"><span>Card ${f.i + 1} of ${n}${f.partial ? ' (a random ' + n + ' of ' + f.total + ')' : ''}</span><span class="muted">${scope === 'subject' ? esc(s ? s.name : '') : esc(t ? audience(t) : '')}</span></div>
   <div class="flash-card" role="button" tabindex="0" aria-label="Tap or press Enter to flip the card" data-flipped="${f.flipped ? 1 : 0}"><div class="flash-front">${inline(c.front)}</div><div class="flash-back">${inline(c.back)}</div></div>
   <div class="row" style="margin-top:10px"><button class="btn" data-action="flash-flip">${f.flipped ? 'Show front' : 'Show answer'}</button></div>
-  <div class="row" style="gap:8px"><button class="btn ghost" data-action="flash-prev" ${f.i === 0 ? 'disabled' : ''}>Previous</button><button class="btn ghost" data-action="flash-next" ${f.i >= n - 1 ? 'disabled' : ''}>Next</button><button class="btn ghost small" data-action="flash-shuffle">Shuffle</button></div>
-  <div class="row" style="margin-top:10px"><a class="btn" href="${back}">Back to ${scope === 'subject' ? (s ? s.name : 'courses') : 'topic'}</a></div></section>`;
+  <div class="row" style="gap:8px"><button class="btn ghost" data-action="flash-prev" ${f.i === 0 ? 'disabled' : ''}>Previous</button><button class="btn ghost" data-action="flash-next" ${f.i >= n - 1 ? 'disabled' : ''}>Next</button><button class="btn ghost small" data-action="flash-shuffle">${f.partial ? 'New set' : 'Shuffle'}</button></div>
+  <div class="row" style="margin-top:10px"><a class="btn" href="${back}">Back to ${scope === 'subject' ? esc(s ? s.name : 'courses') : 'topic'}</a></div></section>`;
   }
 
   /* ------------------------------------------------------------ theory -- */
@@ -747,6 +789,7 @@
       <h3 style="font-size:1.05rem">${editing ? `Edit “${esc(editing.title)}”` : 'New topic'}</h3>
       <div class="fields2"><div class="field"><label for="mt-title">Title</label><input type="text" id="mt-title" required maxlength="80" value="${editing ? esc(editing.title) : ''}"></div>
       <div class="field"><label for="mt-for">Class</label><select id="mt-for" required>${forOptions(subj(M.subjectId)?.bands, editing)}</select></div></div>
+      ${(subj(M.subjectId)?.bands || []).includes('tertiary') ? `<div class="field"><label for="mt-level">Level (university)</label><select id="mt-level"><option value="">All levels</option>${LEVELS.map(l => `<option value="${l}"${editing?.level === l ? ' selected' : ''}>${l} level</option>`).join('')}</select></div>` : ''}
       <div class="field"><label for="mt-summary">One-line summary</label><input type="text" id="mt-summary" maxlength="140" value="${editing ? esc(editing.summary || '') : ''}"></div>
       <div class="field"><label for="mt-lesson">Lesson notes</label><textarea id="mt-lesson" rows="10">${editing ? esc(S.lessons[editing.id] || '') : ''}</textarea></div>
       <div class="row"><button class="btn small" type="submit">${editing ? 'Save changes' : 'Add topic'}</button>${editing ? '<button class="btn ghost small" type="button" data-action="m-cancel">Cancel</button>' : ''}</div>
@@ -773,6 +816,7 @@
           ? `<div class="qlist">${M.questions.map(q => `<div class="qline"><span>${inline(q.question)}<br><small class="muted">Answer: ${LETTERS[q.answer]}. ${inline((q.options || [])[q.answer])}</small></span><button class="btn danger small" data-action="del-q" data-id="${esc(q.id)}">Delete</button></div>`).join('')}</div>`
           : '<p class="muted">No questions yet.</p>';
         return `<section class="panel stack" id="q-panel"><div class="section-head"><h2>Questions · ${esc(t.title)}</h2><span class="muted">${BANDS[t.band]}</span></div>
+    ${listToolsHTML('questions')}
     ${list}
     <form data-form="question" class="stack" autocomplete="off">
       <h3 style="font-size:1.05rem">Add a question</h3>
@@ -789,35 +833,70 @@
       <div><button class="btn small" type="submit">Import questions</button></div>
     </form></section>`;
       }
-      async function loadManageQuestions() {
-        const M = S.manage, tid = M.topicId; M.questions = null; render();
-        const { data, error } = await sb.from('questions').select('*').eq('topic_id', tid).order('created_at');
+      // Manage lists (questions, theory, flash cards) load one page at a time, with search.
+      const LISTS = {
+        questions: { table: 'questions', key: 'questions', search: ['question'], order: 'created_at' },
+        theory: { table: 'theory_questions', key: 'theory', search: ['question', 'guidance'], order: 'created_at' },
+        flash: { table: 'flash_cards', key: 'flashCards', search: ['front', 'back'], order: 'sort' },
+      };
+      async function loadManageList(kind) {
+        const M = S.manage, L = LISTS[kind], tid = M.topicId; if (!tid) return;
+        M.pg = M.pg || {}; const p = M.pg[kind] = M.pg[kind] || { page: 0, q: '', total: 0 };
+        M[L.key] = null; render();
+        let qy = sb.from(L.table).select('*', { count: 'exact' }).eq('topic_id', tid);
+        const term = p.q.replace(/[%,()*\\]/g, ' ').trim();
+        if (term) qy = qy.or(L.search.map(c => `${c}.ilike.%${term}%`).join(','));
+        const { data, error, count } = await qy.order(L.order).order('id').range(p.page * PAGE, p.page * PAGE + PAGE - 1);
         if (M.topicId !== tid) return;
-        M.questions = error ? [] : data; if (error) toast('Questions could not be loaded.');
-        render();
+        if (error) { M[L.key] = []; toast('That list could not be loaded.'); render(); return; }
+        p.total = count ?? data.length;
+        if (!data.length && p.page > 0) { p.page = Math.max(0, Math.ceil(p.total / PAGE) - 1); return loadManageList(kind); }
+        M[L.key] = data; render();
+      }
+      function listToolsHTML(kind) {
+        const p = (S.manage.pg || {})[kind] || { page: 0, q: '', total: 0 };
+        const pages = Math.max(1, Math.ceil(p.total / PAGE));
+        return `<div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <form data-form="msearch" data-kind="${kind}" class="row" style="gap:6px" autocomplete="off"><input type="search" id="msq-${kind}" placeholder="Search\u2026" value="${esc(p.q)}" style="min-width:140px"><button class="btn ghost small" type="submit">Search</button>${p.q ? `<button class="btn ghost small" type="button" data-action="m-clear" data-kind="${kind}">Clear</button>` : ''}</form>
+        <span class="row muted" style="gap:6px">${p.total} ${p.q ? 'found' : 'total'} \u00b7 page ${p.page + 1} of ${pages}
+        <button class="btn ghost small" type="button" data-action="m-page" data-kind="${kind}" data-d="-1" ${p.page <= 0 ? 'disabled' : ''}>Prev</button>
+        <button class="btn ghost small" type="button" data-action="m-page" data-kind="${kind}" data-d="1" ${p.page >= pages - 1 ? 'disabled' : ''}>Next</button></span></div>`;
+      }
+      async function openManageTopic(id) {
+        const M = S.manage;
+        if (M.topicId !== id) { M.topicId = id; M.pg = {}; M.questions = M.theory = M.flashCards = null; M.fcEdit = null; }
+        await Promise.all(['questions', 'theory', 'flash'].map(loadManageList));
+      }
+      async function fetchAllFlashPairs(tid) {
+        const out = [];
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await sb.from('flash_cards').select('front,back,sort').eq('topic_id', tid).order('sort').order('id').range(from, from + 999);
+          if (error) throw error;
+          out.push(...data); if (data.length < 1000) break;
+        }
+        return out;
       }
       function failMsg(e) { return e && (e.code === '42501' || /row-level security|permission/i.test(e.message || '')) ? 'Only library editors can make that change.' : 'That didn’t save. Check your connection and try again.'; }
-      async function afterQuestionChange() { await Promise.all([loadManageQuestions(), loadLibrary(true)]); }
-      async function afterTheoryChange() { await Promise.all([loadManageTheory(), loadLibrary(true)]); }
-      async function loadManageTheory() {
-        const M = S.manage, tid = M.topicId; M.theory = null; render();
-        const { data, error } = await sb.from('theory_questions').select('*').eq('topic_id', tid).order('created_at');
-        if (M.topicId !== tid) return;
-        M.theory = error ? [] : data; if (error) toast('Theory questions could not be loaded.');
-        render();
-      }
+      async function afterQuestionChange() { await Promise.all([loadManageList('questions'), loadLibrary(true)]); }
+      async function afterTheoryChange() { await loadManageList('theory'); }
       function theoryPanel() {
         const M = S.manage, t = topic(M.topicId);
         const list = M.theory == null ? loadingHTML('Loading theory questions…') : M.theory.length
           ? `<div class="qlist">${M.theory.map(q => `<div class="qline"><span>${inline(q.question)}</span><br><small class="muted">${q.guidance ? inline(q.guidance).slice(0, 120) + (inline(q.guidance).length > 120 ? '…' : '') : 'No marking guide yet'}</small> · ${q.marks || 10} marks</span><button class="btn danger small" data-action="del-tq" data-id="${esc(q.id)}">Delete</button></div>`).join('')}</div>`
           : '<p class="muted">No theory questions yet.</p>';
-        return `<section class="panel stack" id="tq-panel"><div class="section-head"><h2>Theory questions · ${esc(t.title)}</h2></div>${list}
+        return `<section class="panel stack" id="tq-panel"><div class="section-head"><h2>Theory questions · ${esc(t.title)}</h2></div>${listToolsHTML('theory')}${list}
     <form data-form="theory" class="stack" autocomplete="off">
       <h3 style="font-size:1.05rem">Add a theory question</h3>
       <div class="field"><label for="m-tq-q">Question</label><textarea id="m-tq-q" rows="2" required style="min-height:60px"></textarea></div>
       <div class="field"><label for="m-tq-guidance">Suggested answer / marking points</label><textarea id="m-tq-guidance" rows="3" style="min-height:70px"></textarea><p class="hint">Shown to learners after they write their own answer, so they can check themselves.</p></div>
       <div class="fields2"><div class="field"><label for="m-tq-marks">Marks</label><input type="number" id="m-tq-marks" min="1" max="100" value="10"></div></div>
       <div><button class="btn small" type="submit">Add theory question</button></div>
+    </form>
+    <form data-form="tqbulk" class="stack" autocomplete="off">
+      <h3 style="font-size:1.05rem">Paste many at once</h3>
+      <p class="hint">One theory question per line: <code>Question | Marking guide | marks</code>. The marks are optional (default 10). Use only the <code>|</code> character to separate the parts.</p>
+      <textarea id="m-tq-bulk" rows="8" placeholder="Explain two causes of the First World War. | Alliances; militarism; assassination of Franz Ferdinand | 10&#10;Define osmosis. | Movement of water across a semi-permeable membrane from low to high solute concentration | 5"></textarea>
+      <div><button class="btn small" type="submit">Import theory questions</button></div>
     </form></section>`;
       }
       function flashCardsPanel() {
@@ -826,7 +905,7 @@
           ? `<div class="qlist">${M.flashCards.map(fc => `<div class="qline"><span>${inline(fc.front)}<br><small class="muted">Answer: ${inline(fc.back)}</small></span><button class="btn ghost small" data-action="edit-fc" data-id="${esc(fc.id)}">Edit</button><button class="btn danger small" data-action="del-fc" data-id="${esc(fc.id)}">Delete</button></div>`).join('')}</div>`
           : '<p class="muted">No flash cards yet.</p>';
         const editing = M.fcEdit ? M.flashCards?.find(fc => fc.id === M.fcEdit) : null;
-        return `<section class="panel stack" id="fc-panel"><div class="section-head"><h2>Flash cards · ${esc(t.title)}</h2></div>${list}
+        return `<section class="panel stack" id="fc-panel"><div class="section-head"><h2>Flash cards · ${esc(t.title)}</h2></div>${listToolsHTML('flash')}${list}
     <form data-form="flashcard" class="stack" autocomplete="off">
       <h3 style="font-size:1.05rem">${editing ? `Edit “${esc(editing.front)}”` : 'Add a flash card'}</h3>
       <div class="field"><label for="mfc-front">Front (prompt)</label><textarea id="mfc-front" rows="2" required style="min-height:50px">${editing ? esc(editing.front) : ''}</textarea></div>
@@ -840,14 +919,7 @@
       <div><button class="btn small" type="submit">Import flash cards</button></div>
     </form></section>`;
       }
-      async function loadManageFlashCards() {
-        const M = S.manage, tid = M.topicId; M.flashCards = null; render();
-        const { data, error } = await sb.from('flash_cards').select('*').eq('topic_id', tid).order('sort');
-        if (M.topicId !== tid) return;
-        M.flashCards = error ? [] : data; if (error) toast('Flash cards could not be loaded.');
-        render();
-      }
-      async function afterFlashCardChange() { await Promise.all([loadManageFlashCards(), loadLibrary(true)]); }
+      async function afterFlashCardChange() { await Promise.all([loadManageList('flash'), loadLibrary(true)]); }
 
         const A = {
           menu: () => { S.menu = !S.menu; renderHeader(); },
@@ -870,10 +942,10 @@
           },
           next: () => { const q = S.quiz; if (q.mode === 'practice') { q.i++; q.revealed = false; if (q.i >= q.items.length) q.done = true; } else q.i = Math.min(q.items.length - 1, q.i + 1); render(); window.scrollTo(0, 0); },
           prev: () => { const q = S.quiz; q.i = Math.max(0, q.i - 1); render(); },
-          'flash-flip': () => { const f = S.flash; if (f) { f.flipped = !f.flipped; render(); } },
-          'flash-prev': () => { const f = S.flash; if (f && f.i > 0) { f.i--; f.flipped = false; render(); } },
-          'flash-next': () => { const f = S.flash; if (f && f.i < f.cards.length - 1) { f.i++; f.flipped = false; render(); } },
-          'flash-shuffle': () => { const f = S.flash; if (f) { f.cards = shuffle([...f.cards]); f.i = 0; f.flipped = false; render(); } },
+          'flash-flip': () => { const f = S.flash; if (f && f.cards) { f.flipped = !f.flipped; render(); } },
+          'flash-prev': () => { const f = S.flash; if (f && f.cards && f.i > 0) { f.i--; f.flipped = false; render(); } },
+          'flash-next': () => { const f = S.flash; if (f && f.cards && f.i < f.cards.length - 1) { f.i++; f.flipped = false; render(); } },
+          'flash-shuffle': () => { const f = S.flash; if (!f) return; if (f.partial || f.error || !f.cards) { S.flash = null; render(); return; } f.cards = shuffle([...f.cards]); f.i = 0; f.flipped = false; render(); },
           jump: b => { S.quiz.i = +b.dataset.i; render(); },
           'submit-drill': b => {
             const q = S.quiz, blank = q.items.filter((_, i) => q.picks[i] == null).length;
@@ -890,8 +962,10 @@
           },
           'm-edit': async b => { const id = b.dataset.id; await ensureLesson(id); S.manage.edit = id; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson', 'mt-for']); render(); document.getElementById('mt-title')?.scrollIntoView({ block: 'center' }); },
           'm-cancel': () => { S.manage.edit = null; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson', 'mt-for']); render(); },
-          'm-questions': async b => { S.manage.topicId = b.dataset.id; await loadManageQuestions(); await loadManageTheory(); document.getElementById('q-panel')?.scrollIntoView({ block: 'start' }); },
-          'm-flashcards': async b => { S.manage.topicId = b.dataset.id; await loadManageFlashCards(); document.getElementById('fc-panel')?.scrollIntoView({ block: 'start' }); },
+          'm-questions': async b => { await openManageTopic(b.dataset.id); document.getElementById('q-panel')?.scrollIntoView({ block: 'start' }); },
+          'm-flashcards': async b => { await openManageTopic(b.dataset.id); document.getElementById('fc-panel')?.scrollIntoView({ block: 'start' }); },
+          'm-page': b => { const k = b.dataset.kind, p = S.manage.pg?.[k]; if (!p) return; p.page = Math.max(0, p.page + (+b.dataset.d || 0)); loadManageList(k); },
+          'm-clear': b => { const k = b.dataset.kind, p = S.manage.pg?.[k]; if (!p) return; p.q = ''; p.page = 0; loadManageList(k); },
           'del-subject': async b => {
             const s = subj(b.dataset.id); if (!s) return;
             const ts = S.topics.filter(t => t.subject_id === s.id), nq = ts.reduce((a, t) => a + (t.qCount || 0), 0);
@@ -924,7 +998,7 @@
             if (error) { toast(failMsg(error)); b.disabled = false; return; }
             const M = S.manage;
             if (M.edit === t.id) { M.edit = null; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson', 'mt-for']); }
-            if (M.topicId === t.id) { M.topicId = null; M.questions = null; M.theory = null; }
+            if (M.topicId === t.id) { M.topicId = null; M.questions = null; M.theory = null; M.flashCards = null; M.pg = {}; }
             delete S.lessons[t.id];
             await loadLibrary(true); toast(`Deleted \u201c${t.title}\u201d`);
           },
@@ -983,6 +1057,7 @@
           else if (e.key === 'Enter' && q.mode === 'practice' && q.revealed && e.target.tagName !== 'BUTTON') A.next();
         });
         document.addEventListener('change', e => {
+          if (e.target.id === 'ob-class') { const w = document.getElementById('ob-level-wrap'); if (w) w.hidden = bandOf(e.target.value) !== 'tertiary'; }
           if (e.target.dataset.change === 'm-subject') { S.manage.subjectId = e.target.value; S.manage.edit = null; S.manage.topicId = null; S.reset = new Set(['mt-for']); render(); }
         });
 
@@ -990,7 +1065,8 @@
           learner: async () => {
             const name = $('#ob-name').value.trim(); if (!name) return;
             const cls = $('#ob-class').value;
-            const id = await addLearner(name, cls); if (!id) return;
+            const level = bandOf(cls) === 'tertiary' ? ($('#ob-level')?.value || null) : null;
+            const id = await addLearner(name, cls, level); if (!id) return;
             await setActive(id); S.reset = new Set(['ob-name']); go('today'); toast(`Welcome, ${name}`);
           },
           auth: async () => {
@@ -1036,10 +1112,12 @@
             let id = ex ? ex.id : `${sid}-${slug(cls || b)}-${slug(title)}`;
             if (!ex && topic(id)) id += '-' + Date.now().toString(36).slice(-3);
             const lesson = $('#mt-lesson').value;
+            const level = tertiary ? ($('#mt-level')?.value || null) : null;
             const row = { id, subject_id: sid, band: b, class: cls, title, summary: $('#mt-summary').value.trim(), lesson, sort: ex?.sort ?? (topicsFor(sid, b).length + 1) };
+            if (S.hasLevel) row.level = level; else if (level) { toast('Run supabase/migrations/004_levels_plans.sql in Supabase first, then reload.'); return; }
             const { error } = await sb.from('topics').upsert(row);
             if (error) { toast(failMsg(error)); return; }
-            S.lessons[id] = lesson; M.edit = null; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson']);
+            S.lessons[id] = lesson; M.edit = null; S.reset = new Set(['mt-title', 'mt-summary', 'mt-lesson', 'mt-level']);
             await loadLibrary(true); toast(ex ? 'Topic saved' : `Added “${title}”`);
           },
           question: async () => {
@@ -1061,12 +1139,43 @@
             $('#m-tq-q').value = ''; $('#m-tq-guidance').value = ''; $('#m-tq-marks').value = '10';
             await afterTheoryChange(); toast('Theory question added'); $('#m-tq-q')?.focus();
           },
+          msearch: f => {
+            const k = f.dataset.kind, p = (S.manage.pg = S.manage.pg || {})[k] = S.manage.pg[k] || { page: 0, q: '', total: 0 };
+            p.q = (f.querySelector('input')?.value || '').trim(); p.page = 0; loadManageList(k);
+          },
+          // Paste many THEORY questions: Question | Marking guide | marks (marks optional)
+          tqbulk: async () => {
+            const t = topic(S.manage.topicId); if (!t) return;
+            const lines = ($('#m-tq-bulk').value || '').split('\n').map(l => l.trim()).filter(Boolean);
+            if (lines.length > IMPORT_MAX) { toast('Please paste at most ' + IMPORT_MAX + ' lines at a time.'); return; }
+            const base = Date.now(), rows = [], bad = [];
+            lines.forEach((l, n) => {
+              const p = l.split('|').map(x => x.trim());
+              let marks = 10;
+              if (p.length >= 3 && /^\d{1,3}$/.test(p[p.length - 1]) && +p[p.length - 1] >= 1 && +p[p.length - 1] <= 100) marks = +p.pop();
+              const question = p[0], guidance = p.slice(1).join(' | ');
+              if (!question) { bad.push(n + 1); return; }
+              rows.push({ topic_id: t.id, question, guidance, marks, created_at: new Date(base + rows.length).toISOString() });
+            });
+            if (!rows.length) { toast(lines.length ? 'No valid lines. Use  Question | Marking guide | marks' : 'Paste at least one theory question.'); return; }
+            const btn = document.querySelector('form[data-form="tqbulk"] button[type="submit"]'); if (btn) btn.disabled = true;
+            try {
+              for (let i = 0; i < rows.length; i += 200) {
+                const { error } = await sb.from('theory_questions').insert(rows.slice(i, i + 200));
+                if (error) { toast(failMsg(error)); return; }
+                if (rows.length > 200) toast('Importing ' + Math.min(i + 200, rows.length) + ' of ' + rows.length + '\u2026');
+              }
+            } finally { if (btn) btn.disabled = false; }
+            if (!bad.length) $('#m-tq-bulk').value = '';
+            await afterTheoryChange();
+            toast('Imported ' + rows.length + ' theory question' + (rows.length === 1 ? '' : 's') + (bad.length ? '. Skipped line' + (bad.length > 1 ? 's ' : ' ') + bad.slice(0, 10).join(', ') : ''));
+          },
           flashcard: async () => {
             const M = S.manage, t = topic(M.topicId); if (!t) return;
             const front = $('#mfc-front').value.trim(), back = $('#mfc-back').value.trim();
             if (!front || !back) return;
             const ex = M.fcEdit ? M.flashCards?.find(fc => fc.id === M.fcEdit) : null;
-            const row = { topic_id: t.id, front, back, sort: ex?.sort ?? (M.flashCards?.length || 0) + 1, ...(ex ? { id: ex.id } : {}) };
+            const row = { topic_id: t.id, front, back, sort: ex?.sort ?? ((M.pg?.flash?.total || 0) + 1), ...(ex ? { id: ex.id } : {}) };
             const { error } = await sb.from('flash_cards').upsert(row);
             if (error) { toast(failMsg(error)); return; }
             M.fcEdit = null; S.reset = new Set(['mfc-front', 'mfc-back']);
@@ -1076,12 +1185,13 @@
           bulk: async () => {
             const t = topic(S.manage.topicId); if (!t) return;
             const lines = ($('#mq-bulk').value || '').split('\n').map(l => l.trim()).filter(Boolean);
-            const rows = [], bad = [];
+            if (lines.length > IMPORT_MAX) { toast('Please paste at most ' + IMPORT_MAX + ' lines at a time.'); return; }
+            const base = Date.now(), rows = [], bad = [];
             lines.forEach((l, n) => {
               const p = l.split('|').map(x => x.trim());
               const letter = (p[5] || '').toUpperCase(), ans = LETTERS.indexOf(letter);
               if (p.length < 6 || !p[0] || p.slice(1, 5).some(o => !o) || letter.length !== 1 || ans < 0) { bad.push(n + 1); return; }
-              rows.push({ topic_id: t.id, question: p[0], options: p.slice(1, 5), answer: ans, explanation: p.slice(6).join(' | ') });
+              rows.push({ topic_id: t.id, question: p[0], options: p.slice(1, 5), answer: ans, explanation: p.slice(6).join(' | '), created_at: new Date(base + rows.length).toISOString() });
             });
             if (!rows.length) { toast(bad.length ? 'No valid lines. Check line' + (bad.length > 1 ? 's ' : ' ') + bad.slice(0, 10).join(', ') + '.' : 'Paste at least one question.'); return; }
             for (let i = 0; i < rows.length; i += 200) {
@@ -1096,8 +1206,10 @@
           fcbulk: async () => {
             const M = S.manage, t = topic(M.topicId); if (!t) return;
             const lines = ($('#mfc-bulk').value || '').split('\n').map(l => l.trim()).filter(Boolean);
-            const have = new Set((M.flashCards || []).map(c => c.front.toLowerCase() + '\u0001' + c.back.toLowerCase()));
-            let sort = Math.max(0, ...(M.flashCards || []).map(c => c.sort || 0));
+            if (lines.length > IMPORT_MAX) { toast('Please paste at most ' + IMPORT_MAX + ' lines at a time.'); return; }
+            let existing; try { existing = await fetchAllFlashPairs(t.id); } catch (e) { toast('Could not check existing cards. Try again.'); return; }
+            const have = new Set(existing.map(c => c.front.toLowerCase() + '\u0001' + c.back.toLowerCase()));
+            let sort = existing.reduce((a, c) => Math.max(a, c.sort || 0), 0);
             const rows = [], bad = []; let dupes = 0;
             lines.forEach((l, n) => {
               const i = l.indexOf('|') >= 0 ? l.indexOf('|') : l.indexOf('\t');
@@ -1114,6 +1226,7 @@
               for (let i = 0; i < rows.length; i += 200) {
                 const { error } = await sb.from('flash_cards').insert(rows.slice(i, i + 200));
                 if (error) { toast(failMsg(error)); return; }
+                if (rows.length > 200) toast('Importing ' + Math.min(i + 200, rows.length) + ' of ' + rows.length + '\u2026');
               }
             } finally { if (btn) btn.disabled = false; }
             if (!bad.length) S.reset = new Set(['mfc-bulk']);
